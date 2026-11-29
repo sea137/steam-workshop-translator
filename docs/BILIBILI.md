@@ -2,9 +2,9 @@
 
 以下是草稿，可直接修改后使用；未替你发布到哔哩哔哩。
 
-## 0.3.8 更新动态
+## 0.3.9 更新动态
 
-海京Tools 更新到 0.3.8 了！这次主要改善长公告的阅读体验：某一段翻译失败，后面的内容会继续；失败段落可以单独重试，已经翻好的内容会保留。还调整了请求排队和插入译文时的滚动位置，减少重复请求和阅读跳动。
+海京Tools 更新到 0.3.9 了！这次主要改善长公告的阅读体验：某一段翻译失败，后面的内容会继续；失败段落可以单独重试，已经翻好的内容会保留。还调整了请求排队和插入译文时的滚动位置，减少重复请求和阅读跳动。
 
 感谢 KISS Translator 和 FluentRead 带来的设计启发，按 Steam 环境独立实现了这次改进。下载请前往 GitHub Releases 的 Assets，新用户推荐 WithModel 完整包，内含模型和起步词库；先装 Millennium，再运行 Install.cmd，首次运行「安装离线翻译.cmd」配置运行环境。旧用户运行新版 Install.cmd 即可，已有模型不用重下。
 
@@ -88,7 +88,7 @@ DNS 错误请提供实际出错页面的地址或域名，B站生成的错误文
 
 下载放这里：https://github.com/sea137/steam-workshop-translator/releases/latest
 
-请下载 **Assets 里的 HaijingTools-v0.3.8-Windows-WithModel.zip**，普通用户不用下载 Source code。解压后退出 Steam，运行 Install.cmd；重新打开 Steam，到 Millennium → Plugins 启用「海京Tools」。工坊右下角的功能面板叫「海京翻译工具」。
+请下载 **Assets 里的 HaijingTools-v0.3.9-Windows-WithModel.zip**，普通用户不用下载 Source code。解压后退出 Steam，运行 Install.cmd；重新打开 Steam，到 Millennium → Plugins 启用「海京Tools」。工坊右下角的功能面板叫「海京翻译工具」。
 
 连接失败先检查当前网络能否访问 Google。反馈请带上插件版本、公开工坊链接和错误截图，注意遮住账号信息。
 
@@ -112,3 +112,15 @@ Google 用不了也能切换：翻译源里选「自动切换」或「MyMemory�
 ## 0.3.1 玩家补充
 
 首选推荐本地模型，自动模式也优先本地。推荐下载 WithModel 完整包，里面已经有离线模型和词库，不用另找“题库”。完整解压后依次运行 Install.cmd、安装离线翻译.cmd；首次仍需联网下载运行环境。0.3.6 起，点击本地翻译会自动检查并启动服务；升级要运行新版 Install.cmd，已有模型无需重新下载。
+
+## 0.3.9 更新置顶文案
+
+海京Tools 0.3.9 更新了！这次重点解决安装后不知道成没成、失败后不知道怎么办的问题：新增一键体检、诊断报告、安装结果摘要和更醒目的停用入口；下载中断后可以复用缓存，并在支持时续传。
+
+新用户下载 WithModel 含模型包，全部解压后退出 Steam，运行 Install.cmd，按摘要到 Steam → Millennium → Plugins 启用海京Tools；需要本地翻译再运行「安装离线翻译.cmd」。模型已附带，但首次仍要联网配置运行环境。旧用户退出 Steam 后运行新版 Install.cmd，已有模型保留。
+
+没有面板或翻译失败，先运行「体检.cmd」。Steam 打不开，先退出残留进程，再运行「Steam打不开-先点我-停用海京Tools.cmd」隔离插件，不必直接重装 Steam；能否恢复取决于具体故障。
+
+反馈请附完整错误截图、诊断报告、页面链接、复现步骤及是否使用 302 / 加速器。截图遮住账号、邮箱与密钥，别发送密码、Cookie 或验证码。
+
+本工具翻译的是 Steam 页面文字，不生成 Mod 汉化文件，不识别图片或游戏画面文字。

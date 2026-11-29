@@ -270,7 +270,7 @@ const CSS = `
 export function mountTranslator(doc: Document, translate: Translate, clearCache: () => Promise<unknown>, translateBatch?: TranslateBatch, tools?: Tools) {
   if (doc.querySelector('#swt-panel')) return () => {};
   const win = doc.defaultView!;
-  let prefs: { auto: boolean; comments: boolean; provider: string; folded?: boolean; panel?: { x: number; y: number } } =
+  let prefs: { auto: boolean; comments: boolean; provider: string; introSeen?: boolean; folded?: boolean; panel?: { x: number; y: number } } =
     { auto: false, comments: false, provider: 'auto' };
   try { prefs = { ...prefs, ...JSON.parse(win.localStorage.getItem(PREFS) || '{}') }; } catch {}
   if (!Object.prototype.hasOwnProperty.call(SOURCES, prefs.provider)) prefs.provider = 'auto';
@@ -279,7 +279,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   doc.head.append(style);
   const panel = doc.createElement('aside'); panel.id = 'swt-panel'; panel.dataset.swtOwned = '';
   panel.setAttribute('aria-label', '海京翻译工具');
-  const title = doc.createElement('strong'); title.textContent = '海京翻译工具 · 0.3.8'; title.title = '按住可拖动面板'; panel.append(title);
+  const title = doc.createElement('strong'); title.textContent = '海京翻译工具 · 0.3.9'; title.title = '按住可拖动面板'; panel.append(title);
   const fold = doc.createElement('button'); fold.textContent = '−'; fold.className = 'swt-fold'; fold.title = '收起 / 展开'; panel.append(fold);
   const content = doc.createElement('div'); content.className = 'swt-body'; panel.append(content);
 
@@ -451,10 +451,28 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       : '仅在本机匹配完整词条，不调用在线服务；未命中的整句不会被冒充为译文。';
   };
   updateNote();
+  const scope = doc.createElement('small');
+  scope.textContent = '翻译 Steam 页面文字；不生成 Mod 汉化文件，不识别图片或游戏画面文字。'; content.append(scope);
+  if (!prefs.introSeen) {
+    const intro = doc.createElement('section'); intro.className = 'swt-intro';
+    const explanation = doc.createElement('small');
+    explanation.textContent = '首次使用：首选推荐本地模型（英→中、无在线额度限制，术语可能误译），需先安装离线环境。Google 支持多语种，需联网且可能限流；自动切换会在本地失败后尝试在线来源。含模型包首次仍需联网配置运行环境。';
+    const understood = doc.createElement('button'); understood.textContent = '知道了';
+    understood.onclick = () => { prefs.introSeen = true; save(); intro.remove(); place(); };
+    intro.append(explanation, understood); content.append(intro);
+  }
+  const recovery = doc.createElement('small'); recovery.hidden = true; content.append(recovery);
+  const showRecovery = (error: unknown) => {
+    const message = userError(error);
+    recovery.textContent = /繁忙|超时/.test(message) ? '下一步：先等待当前请求结束，勿连续重试或清缓存；持续失败运行安装包「体检.cmd」。'
+      : /本地|模型|服务.*启动/.test(message) ? '下一步：运行安装包「体检.cmd」区分模型与服务状态；已配置环境可运行「启动离线翻译.cmd」，无需立即重下模型。'
+      : '下一步：检查所选翻译源及连接，或切换到已配置的本地模型。仍失败请导出诊断报告，并附完整错误截图。';
+    recovery.hidden = false;
+  };
   const report = doc.createElement('details'), reportTitle = doc.createElement('summary');
   reportTitle.textContent = '遇到错误？反馈前请截图'; report.append(reportTitle);
   const reportText = doc.createElement('small');
-  reportText.textContent = '请提供完整出错窗口截图（含本工具版本、翻译源、完整报错），说明页面链接、操作步骤和是否使用 302 / 加速器。Steam 无法打开也请截实际错误窗口。请遮住账号、邮箱和密钥；不要提供密码、Cookie、验证码。';
+  reportText.textContent = '先运行安装包「体检.cmd」。反馈时运行「导出诊断报告.cmd」，并附完整出错窗口截图（版本、翻译源、完整报错）、页面链接、操作步骤及 302 / 加速器情况。Steam 无法打开时说明无窗口、闪退还是无法联网；有错误窗口请截图。遮住账号、邮箱和密钥，不要提供密码、Cookie、验证码。';
   report.append(reportText); content.append(report);
   source.onchange = () => {
     cancelRun(); prefs.provider = source.value; save(); sessionCache.clear(); sessionOrigins.clear(); partCache.clear(); clearFailures();
@@ -509,6 +527,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
     if (disposed) return;
     if (busy) { rerun = true; return; }
     busy = true; const generation = epoch, signal = requestController.signal; let done = 0; let failed = false;
+    recovery.hidden = true;
     go.disabled = true; go.textContent = '翻译中…';
     try {
       for (const [el, r] of records) if (!el.isConnected) { removeTranslation(el, r.node); records.delete(el); }
@@ -650,6 +669,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       }
       if (generation === epoch && !disposed) {
         failed = failures.size > 0;
+        if (failed) showRecovery(partErrors.values().next().value);
         const origins = [...new Set([...records.values()].map(r => r.provider))].join('、');
         status.classList.toggle('swt-error', failed);
         status.textContent = (failed ? `已显示 ${records.size} 处结果，${failures.size} 段未完成，可在原文下方重试。` : targets.length > batch.length ? `本轮完成 ${done} 处，点击继续翻译其余内容。` : `已完成，本页显示 ${records.size} 处结果。`) + (origins ? `来源：${origins}。` : '');
@@ -658,6 +678,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       // Cancellation is not a service failure; a queued automatic source change must resume.
       if (disposed || generation !== epoch) return;
       failed = true;
+      showRecovery(error);
       if (generation === epoch && !disposed) {
         status.classList.add('swt-error'); status.textContent = userError(error);
       }

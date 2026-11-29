@@ -27,6 +27,8 @@ export default definePlugin(() => {
     icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><text x="1" y="19" fontSize="21">译</text></svg>,
     content: <>
       <Field label="海京翻译工具" description="翻译创意工坊、游戏新闻、活动公告和模组更新说明，支持分批翻译、中英对照和本地缓存。" />
+      <Field label="使用范围" description="翻译 Steam 页面文字，不生成 Mod 汉化文件，不识别图片或游戏画面文字。" />
+      <Field label="安装体检与恢复" description="没有面板或翻译失败：在安装包运行「体检.cmd」，可用「导出诊断报告.cmd」生成报告。Steam 无法启动：退出残留进程后运行「Steam打不开-先点我-停用海京Tools.cmd」隔离插件，再测试。" />
       <Field label="使用方法" description="打开工坊、游戏库更新弹窗、公告详情或游戏新闻，在翻译面板点击「翻译本页」。拖动标题栏可调整位置，缩小窗口会自动保持面板可见。" />
       <Field label="中英对照" description="新闻译文按标题、段落和列表项显示在对应原文下方。图片、作者名称、订阅按钮和链接保持原样。" />
       <Field label="自动翻译" description="在工坊右下角开启「自动」，后续访问和新加载的内容会自动翻译。评论需要另外勾选。" />

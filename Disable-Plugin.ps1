@@ -1,8 +1,8 @@
 ﻿[CmdletBinding(SupportsShouldProcess)]
 param([string]$SteamPath, [switch]$Restore)
 $ErrorActionPreference = 'Stop'
-if (-not $SteamPath) { $SteamPath = (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath }
-$SteamPath = [IO.Path]::GetFullPath($SteamPath)
+. (Join-Path $PSScriptRoot 'installer/Common.ps1')
+$SteamPath = Resolve-HaijingSteamPath $SteamPath
 if (-not (Test-Path -LiteralPath (Join-Path $SteamPath 'steam.exe'))) { throw '所选目录没有 steam.exe。' }
 if (-not $WhatIfPreference -and (Get-Process steam -ErrorAction SilentlyContinue)) {
     throw '请先完全退出 Steam。若窗口打不开，请在任务管理器结束 Steam 后再运行；脚本不会强制结束进程。'

@@ -21,6 +21,17 @@ const click = (w: Window, label: string) => {
 };
 const good = async (s: string) => JSON.stringify({ ok: true, text: `中文 ${s}` });
 
+test('first use explains scope and sources without translating or forgetting the acknowledgement', () => {
+  const w = page(); let calls = 0;
+  const bridge = async (s: string) => { calls++; return good(s); };
+  let stop = mountTranslator(w.document as any, bridge, async () => true);
+  expect(w.document.querySelector('.swt-intro')!.textContent).toContain('需联网');
+  expect(w.document.querySelector('#swt-panel')!.textContent).toContain('不生成 Mod 汉化文件');
+  expect(calls).toBe(0); click(w, '知道了'); stop();
+  stop = mountTranslator(w.document as any, bridge, async () => true);
+  expect(w.document.querySelector('.swt-intro')).toBeNull(); stop();
+});
+
 test('failed paragraph can retry alone while later batches and successful parts survive', async () => {
   const w = page(Array.from({ length: 4 }, (_, i) => `<div class="workshopItemTitle">Paragraph number ${i}</div>`).join(''));
   w.localStorage.setItem('swt.preferences.v1', JSON.stringify({ provider: 'offline' }));
