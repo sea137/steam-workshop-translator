@@ -62,6 +62,6 @@ function Get-HaijingInstallReport([string]$SteamPath, [string]$OfflineRoot, [str
     elseif ($health.state -eq 'foreign') { Add-Check 'service' 'warning' '本地端口有响应，但不是可确认的海京Tools服务。' '不要结束不明进程；运行「启动离线翻译.cmd」查看端口冲突提示。' }
     else { Add-Check 'service' 'pending' '本地服务暂未响应；不代表模型丢失。' '已完成首次安装时，点击本地翻译会检查并启动服务，也可运行「启动离线翻译.cmd」。' }
     Add-Check 'network' 'pending' '本体检不检测公网、302 或加速器，不判断 DNS 故障归因。' 'DNS 出错请提供实际域名、完整截图及网络工具情况，按 docs/TROUBLESHOOTING.md 对照排查。'
-    return [pscustomobject]@{ schema = 1; toolVersion = '0.3.9'; checks = $checks.ToArray();
+    return [pscustomobject]@{ schema = 1; toolVersion = '0.4.0'; checks = $checks.ToArray();
         notice = '只读检查；报告不包含本机路径、账号、进程命令行、代理配置、日志或页面内容。文件就位不等于插件已启用，服务健康不等于本次翻译必定成功。' }
 }

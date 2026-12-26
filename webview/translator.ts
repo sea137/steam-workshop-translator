@@ -1,9 +1,12 @@
 import { queueRequest } from './requestQueue';
 import { keepReadingPosition, readingDistance } from './readingPosition';
+import { formatLogEntry, pageLocation, runtimeLog, RuntimeLog, sanitizeLogDetail } from './runtimeLog';
 // Millennium may decode a backend JSON string before passing it to WebKit.
 export type Translate = (text: string) => Promise<unknown>;
 export type TranslateBatch = (texts: string[], provider?: string) => Promise<unknown>;
-type Tools = { importDictionary: (payload: string) => Promise<unknown>; prepareOffline?: () => Promise<unknown> };
+export const VERSION = '0.4.0';
+type Tools = { importDictionary: (payload: string) => Promise<unknown>; prepareOffline?: () => Promise<unknown>; log?: RuntimeLog };
+export type TranslatorHandle = (() => void) & { repair?: () => boolean; show?: () => void };
 const SOURCES: Record<string, string> = { offline: '本地模型', auto: '自动切换', google: 'Google', mymemory: 'MyMemory', dictionary: '本地词库' };
 const OWN = '[data-swt-owned]';
 const PREFS = 'swt.preferences.v1';
@@ -249,39 +252,85 @@ export function collectTargets(doc: Document, comments = false): Element[] {
   });
 }
 
-const CSS = `
-#swt-panel{position:fixed;right:20px;bottom:24px;z-index:2147483600;width:292px;padding:14px;background:#1b2838;color:#c7d5e0;border:1px solid #426378;border-radius:8px;box-shadow:0 6px 24px #0009;font:13px/1.5 'Microsoft YaHei',sans-serif;box-sizing:border-box}
-#swt-panel *{box-sizing:border-box} #swt-panel strong{font-size:15px;color:#fff}
-#swt-panel button{font:inherit;border:0;border-radius:3px;padding:6px 10px;cursor:pointer;background:#32495f;color:#dce8f2;margin:8px 5px 4px 0}
-#swt-panel .swt-primary{background:#156b96;color:white} #swt-panel button:disabled{opacity:.5;cursor:default}
-#swt-panel label{display:inline-flex;align-items:center;gap:4px;margin-right:14px;cursor:pointer}
-#swt-panel input{margin:0;accent-color:#67c1f5} #swt-panel small{display:block;color:#93a9bb;font-size:11px;margin-top:7px}
-#swt-panel [role=status]{margin-top:8px;overflow-wrap:anywhere} #swt-panel .swt-fold{float:right;margin:0;padding:1px 7px}
-#swt-panel{max-height:85vh;overflow:auto} #swt-panel select{display:block;width:100%;padding:5px;margin:7px 0;background:#243b50;color:#fff;border:1px solid #426378;border-radius:3px;font:inherit}
-#swt-panel strong{cursor:move;user-select:none;-webkit-user-select:none} #swt-panel.swt-folded{width:auto;padding:7px 10px}
-#swt-panel.swt-folded strong{font-size:13px} #swt-panel .swt-reset{background:#243b50;color:#cfe3f0;margin:6px 0 0}
-#swt-panel summary{cursor:pointer;color:#9fd9f4;margin-top:8px} #swt-panel .swt-source{display:block;margin:7px 0 0} #swt-panel [role=status]{white-space:pre-line}
+// The panel lives in a shadow root so theme CSS cannot restyle or hide its controls.
+const PANEL_CSS = `
+:host{position:fixed;right:20px;bottom:24px;z-index:2147483647;display:block;width:292px;box-sizing:border-box}
+.swt-shell{width:292px;padding:14px;background:#1b2838;color:#c7d5e0;border:1px solid #426378;border-radius:8px;box-shadow:0 6px 24px #0009;font:13px/1.5 'Microsoft YaHei',sans-serif;box-sizing:border-box;max-height:85vh;overflow:auto}
+.swt-shell *{box-sizing:border-box} .swt-shell strong{font-size:15px;color:#fff}
+.swt-shell button{font:inherit;border:0;border-radius:3px;padding:6px 10px;cursor:pointer;background:#32495f;color:#dce8f2;margin:8px 5px 4px 0}
+.swt-shell .swt-primary{background:#156b96;color:white} .swt-shell button:disabled{opacity:.5;cursor:default}
+.swt-shell label{display:inline-flex;align-items:center;gap:4px;margin-right:14px;cursor:pointer}
+.swt-shell input{margin:0;accent-color:#67c1f5} .swt-shell small{display:block;color:#93a9bb;font-size:11px;margin-top:7px}
+.swt-shell [role=status]{margin-top:8px;overflow-wrap:anywhere} .swt-shell .swt-fold{float:right;margin:0;padding:1px 7px}
+.swt-shell select{display:block;width:100%;padding:5px;margin:7px 0;background:#243b50;color:#fff;border:1px solid #426378;border-radius:3px;font:inherit}
+.swt-shell strong{cursor:move;user-select:none;-webkit-user-select:none}
+:host(.swt-folded){width:auto} :host(.swt-folded) .swt-shell{width:auto;padding:7px 10px}
+:host(.swt-folded) strong{font-size:13px} .swt-shell .swt-reset{background:#243b50;color:#cfe3f0;margin:6px 0 0}
+.swt-shell summary{cursor:pointer;color:#9fd9f4;margin-top:8px} .swt-shell .swt-source{display:block;margin:7px 0 0} .swt-shell [role=status]{white-space:pre-line}
+`;
+const PAGE_CSS = `
 .swt-failure{display:block!important;color:#f2bb80!important;white-space:pre-wrap;line-height:1.6;margin-top:5px;padding:4px 6px;border-left:2px solid #b98b49;background:#14222d80}.swt-failure button{cursor:pointer;margin-left:6px}
 .swt-translation{display:block!important;white-space:pre-wrap;color:#9fd9f4!important;font-size:13px!important;font-weight:normal!important;line-height:1.6!important;overflow-wrap:anywhere;max-height:none!important;margin-top:5px;padding:4px 6px;border-left:2px solid #4994b9;background:#14222d80}
 .swt-translation:before{content:attr(data-swt-label);color:#76abc7;font-size:11px} .swt-error{color:#f2bb80!important}
 [data-swt-host]{height:auto!important;max-height:none!important;overflow:visible!important;white-space:normal!important}
 `;
 
-export function mountTranslator(doc: Document, translate: Translate, clearCache: () => Promise<unknown>, translateBatch?: TranslateBatch, tools?: Tools) {
-  if (doc.querySelector('#swt-panel')) return () => {};
+export function mountTranslator(doc: Document, translate: Translate, clearCache: () => Promise<unknown>, translateBatch?: TranslateBatch, tools?: Tools): TranslatorHandle {
   const win = doc.defaultView!;
+  const log = tools?.log ?? runtimeLog(win);
+  const existing = doc.querySelector('#swt-panel');
+  if (existing) {
+    // A stale node with our id but no mounted UI (for example left by a theme) is replaced.
+    if ((existing as HTMLElement).shadowRoot) return () => {};
+    log.warn('panel.stale_host', 'existing #swt-panel without shadow UI removed before mount');
+    existing.remove();
+  }
+  log.info('panel.mount', `version=${VERSION} url=${pageLocation(doc)}`);
   let prefs: { auto: boolean; comments: boolean; provider: string; introSeen?: boolean; folded?: boolean; panel?: { x: number; y: number } } =
     { auto: false, comments: false, provider: 'auto' };
   try { prefs = { ...prefs, ...JSON.parse(win.localStorage.getItem(PREFS) || '{}') }; } catch {}
   if (!Object.prototype.hasOwnProperty.call(SOURCES, prefs.provider)) prefs.provider = 'auto';
   const save = () => { try { win.localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch {} };
-  const style = doc.createElement('style'); style.dataset.swtOwned = ''; style.textContent = CSS;
-  doc.head.append(style);
+  const pageStyle = doc.createElement('style'); pageStyle.dataset.swtOwned = ''; pageStyle.textContent = PAGE_CSS;
+  doc.head.append(pageStyle);
   const panel = doc.createElement('aside'); panel.id = 'swt-panel'; panel.dataset.swtOwned = '';
   panel.setAttribute('aria-label', '海京翻译工具');
-  const title = doc.createElement('strong'); title.textContent = '海京翻译工具 · 0.3.9'; title.title = '按住可拖动面板'; panel.append(title);
-  const fold = doc.createElement('button'); fold.textContent = '−'; fold.className = 'swt-fold'; fold.title = '收起 / 展开'; panel.append(fold);
-  const content = doc.createElement('div'); content.className = 'swt-body'; panel.append(content);
+  const shadow = typeof panel.attachShadow === 'function' ? panel.attachShadow({ mode: 'open' }) : undefined;
+  const root: ParentNode = shadow ?? panel;
+  // DOM helpers shared by the mount logic and the self-repair hook (which runs after a theme
+  // may have moved or replaced nodes).
+  const panelParts = () => {
+    const scope: ParentNode = (panel as HTMLElement).shadowRoot ?? panel;
+    return { scope, shell: scope.querySelector('.swt-shell') as HTMLElement | null,
+      body: scope.querySelector('.swt-body') as HTMLElement | null,
+      title: scope.querySelector('strong') as HTMLElement | null };
+  };
+  const style = doc.createElement('style'); style.dataset.swtOwned = '';
+  style.textContent = shadow ? PANEL_CSS
+    : PANEL_CSS.replace(/:host\(\.swt-folded\)/g, '#swt-panel.swt-folded').replace(/:host/g, '#swt-panel');
+  root.append(style);
+  const shell = doc.createElement('div'); shell.className = 'swt-shell'; root.append(shell);
+  const title = doc.createElement('strong'); title.textContent = `海京翻译工具 · ${VERSION}`; title.title = '按住可拖动面板（Alt+Shift+T 可重新显示）'; title.tabIndex = -1; shell.append(title);
+  const fold = doc.createElement('button'); fold.textContent = '−'; fold.className = 'swt-fold'; fold.title = '收起 / 展开'; shell.append(fold);
+  const content = doc.createElement('div'); content.className = 'swt-body'; shell.append(content);
+
+  // Inline !important declarations beat any theme stylesheet targeting our host element.
+  const enforceVisible = () => {
+    const props: Array<[string, string]> = [
+      ['display', 'block'], ['position', 'fixed'], ['visibility', 'visible'], ['opacity', '1'],
+      ['pointer-events', 'auto'], ['z-index', '2147483647'],
+    ];
+    for (const [name, value] of props) {
+      if (panel.style.getPropertyValue(name) !== value || panel.style.getPropertyPriority(name) !== 'important')
+        panel.style.setProperty(name, value, 'important');
+    }
+  };
+  const isHidden = (): boolean => {
+    if (!panel.isConnected) return true;
+    const computed = win.getComputedStyle?.(panel);
+    if (computed && (computed.display === 'none' || computed.visibility === 'hidden' || computed.opacity === '0')) return true;
+    return false;
+  };
 
   // The panel is anchored bottom-right, where Steam puts its paging links; unless the player has
   // dragged it somewhere themselves, lift it clear of those controls after every layout change.
@@ -289,18 +338,30 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   let drag: { dx: number; dy: number; moved: boolean } | null = null;
   const clamp = (value: number, max: number) => Math.min(Math.max(8, value), Math.max(8, max));
   const placeAt = (left: number, top: number) => {
-    panel.style.left = `${clamp(left, (win.innerWidth || 0) - (panel.offsetWidth || 292) - 8)}px`;
-    panel.style.top = `${clamp(top, (win.innerHeight || 0) - (panel.offsetHeight || 240) - 8)}px`;
-    panel.style.right = 'auto'; panel.style.bottom = 'auto';
+    panel.style.setProperty('left', `${clamp(left, (win.innerWidth || 0) - (panel.offsetWidth || 292) - 8)}px`, 'important');
+    panel.style.setProperty('top', `${clamp(top, (win.innerHeight || 0) - (panel.offsetHeight || 240) - 8)}px`, 'important');
+    panel.style.setProperty('right', 'auto', 'important');
+    panel.style.setProperty('bottom', 'auto', 'important');
     dragged = true;
   };
   const place = () => {
     if (!panel.isConnected) return;
+    enforceVisible();
+    const { shell: liveShell, body: liveBody, title: liveTitle } = panelParts();
+    if (!liveShell || !liveBody || !liveTitle) {
+      // The theme replaced our inner DOM; drop the husk so the watcher mounts a fresh panel.
+      if (panel.parentNode) panel.remove();
+      return;
+    }
+    liveBody.hidden = !!prefs.folded;
+    panel.classList.toggle('swt-folded', !!prefs.folded);
     if (dragged) {
       placeAt(parseFloat(panel.style.left) || 8, parseFloat(panel.style.top) || 8);
       return;
     }
-    panel.style.left = ''; panel.style.top = ''; panel.style.right = ''; panel.style.bottom = '';
+    for (const name of ['left', 'top', 'right', 'bottom']) panel.style.removeProperty(name);
+    panel.style.setProperty('right', `${PANEL_MARGIN - 4}px`, 'important');
+    panel.style.setProperty('bottom', '24px', 'important');
     const rect = panel.getBoundingClientRect() as Box;
     const controls = new Set<Element>(doc.querySelectorAll(PAGING));
     doc.querySelectorAll('button,a[role="button"]').forEach(el => {
@@ -318,11 +379,11 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
     const lift = panelLift(rect, blockers, win.innerHeight || 0);
     if (lift > 0) {
       const top = rect.top - lift;
-      if (top >= 8) panel.style.bottom = `${PANEL_MARGIN + lift}px`;
+      if (top >= 8) panel.style.setProperty('bottom', `${PANEL_MARGIN + lift}px`, 'important');
       else {
         // Lifting a tall panel can put its header outside the window. Try the
         // other corner instead, keeping both the panel and controls reachable.
-        const width = panel.offsetWidth, height = panel.offsetHeight;
+        const width = panel.offsetWidth || 292, height = panel.offsetHeight || 240;
         const candidates = [
           { x: 8, y: Math.max(8, win.innerHeight - height - PANEL_MARGIN) },
           { x: Math.max(8, win.innerWidth - width - 20), y: 8 },
@@ -331,8 +392,10 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
         const candidate = candidates.find(p => blockers.every(b => !laidOut(b) || !overlaps(
           { left: p.x, right: p.x + width, top: p.y, bottom: p.y + height }, b)));
         if (candidate) {
-          panel.style.left = `${candidate.x}px`; panel.style.top = `${candidate.y}px`;
-          panel.style.right = 'auto'; panel.style.bottom = 'auto';
+          panel.style.setProperty('left', `${candidate.x}px`, 'important');
+          panel.style.setProperty('top', `${candidate.y}px`, 'important');
+          panel.style.setProperty('right', 'auto', 'important');
+          panel.style.setProperty('bottom', 'auto', 'important');
         }
       }
     }
@@ -376,13 +439,15 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   win.addEventListener('mousemove', onMove);
   win.addEventListener('mouseup', onUp);
   const setFolded = (folded: boolean) => {
-    content.hidden = folded;
-    fold.textContent = folded ? '＋' : '−';
+    const { body: liveBody } = panelParts();
+    if (liveBody) liveBody.hidden = folded;
+    const toggle = (root.querySelector('.swt-fold') as HTMLElement | null) ?? fold;
+    toggle.textContent = folded ? '＋' : '−';
     panel.classList.toggle('swt-folded', folded);
     prefs.folded = folded; save();
     place();
   };
-  fold.onclick = () => setFolded(!content.hidden);
+  fold.onclick = () => setFolded(!(panelParts().body?.hidden ?? false));
   setFolded(!!prefs.folded);
   const button = (text: string, handler: () => void, primary = false) => {
     const b = doc.createElement('button'); b.textContent = text; if (primary) b.className = 'swt-primary';
@@ -485,6 +550,9 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   instructions.textContent = '首次运行「安装离线翻译.cmd」配置模型和运行环境。以后点击本地翻译即可自动检查并启动服务。旧用户升级请运行新版 Install.cmd 更新辅助文件；手动排障仍可运行「启动离线翻译.cmd」。';
   help.append(instructions);
   const dictionaryHelp = doc.createElement('small'); dictionaryHelp.textContent = '词库示例：{"Field Tents":"野外帐篷"}。导入会替换自定义词库；内置词条保留。最大 2 MB / 10000 条。'; help.append(dictionaryHelp);
+  const logHelp = doc.createElement('small');
+  logHelp.textContent = '运行日志只记录插件事件和错误摘要（不含原文、译文、账号或密钥）。遇到面板不显示或翻译失败时，展开下方「运行日志」点「导出」或「复制日志」，把内容发给作者。';
+  help.append(logHelp);
   const resetPosition = doc.createElement('button'); resetPosition.className = 'swt-reset'; resetPosition.textContent = '面板位置复位';
   resetPosition.title = '回到右下角，并自动避开翻页按钮';
   resetPosition.onclick = () => {
@@ -509,6 +577,54 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
     help.append(importButton, upload);
   }
   content.append(help);
+  // Runtime log viewer: shows recent plugin events even when the theme or the translation itself misbehaves.
+  const logBox = doc.createElement('details'); logBox.className = 'swt-logbox';
+  const logSummary = doc.createElement('summary'); logSummary.textContent = '运行日志（排查问题用）'; logBox.append(logSummary);
+  const logActions = doc.createElement('div'); logBox.append(logActions);
+  const logView = doc.createElement('textarea'); logView.className = 'swt-logview'; logView.readOnly = true;
+  logView.setAttribute('aria-label', '运行日志'); logView.rows = 8;
+  logView.style.cssText = 'display:block;width:100%;margin-top:6px;background:#14222d;color:#c7d5e0;border:1px solid #426378;border-radius:3px;font:11px/1.5 Consolas,monospace;resize:vertical;white-space:pre;';
+  logBox.append(logView);
+  const logNote = doc.createElement('small'); logBox.append(logNote);
+  content.append(logBox);
+  let logEntries = 0;
+  const logViewText = () => log.entries().map(formatLogEntry).join('\n') || '（暂无运行日志）';
+  const refreshLog = () => {
+    logEntries = log.entries().length;
+    if (logBox.open) logView.value = logViewText();
+    const label = logSummary.textContent || '';
+    const base = '运行日志（排查问题用）';
+    const next = logEntries ? `${base} · ${logEntries} 条` : base;
+    if (label !== next) logSummary.textContent = next;
+    logNote.textContent = logEntries ? `最近 ${logEntries} 条；导出内容不含原文与译文。` : '暂无日志；翻译、报错和面板自愈事件会自动记录。';
+  };
+  logSummary.onclick = () => setTimeout(refreshLog, 0);
+  const logButton = (text: string, handler: () => void) => {
+    const b = doc.createElement('button'); b.textContent = text; b.onclick = handler; logActions.append(b); return b;
+  };
+  logButton('复制日志', () => {
+    const text = log.exportText(VERSION, pageLocation(doc));
+    logView.value = logViewText();
+    const fallback = () => {
+      try { logView.focus(); logView.select(); const ok = doc.execCommand?.('copy'); if (!ok) logNote.textContent = '复制失败，请手动全选文本框内容复制。'; } catch { logNote.textContent = '复制失败，请手动全选文本框内容复制。'; }
+    };
+    if (win.navigator?.clipboard?.writeText) win.navigator.clipboard.writeText(text).then(() => { logNote.textContent = '已复制运行日志，可直接粘贴给作者。'; }).catch(fallback);
+    else fallback();
+  });
+  logButton('导出日志', () => {
+    try {
+      const text = log.exportText(VERSION, pageLocation(doc));
+      const blob = new win.Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = win.URL.createObjectURL(blob);
+      const a = doc.createElement('a'); a.href = url; a.download = `haijing-tools-log-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+      a.style.display = 'none'; doc.body.append(a); a.click(); a.remove();
+      setTimeout(() => { try { win.URL.revokeObjectURL(url); } catch {} }, 5000);
+      logNote.textContent = '已导出运行日志（.txt）。发送前可自行检查内容。';
+    } catch { logNote.textContent = '导出失败；请展开日志并手动复制文本框内容。'; }
+  });
+  logButton('清空日志', () => { log.clear(); logView.value = logViewText(); logNote.textContent = '日志已清空。'; });
+  const stopLogWatch = log.onChange(refreshLog);
+  refreshLog();
   doc.body.append(panel);
   if (prefs.panel) placeAt(prefs.panel.x, prefs.panel.y);
   place();
@@ -549,6 +665,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       const batch = targets.slice(0, 160);
       if (failures.size) withPosition(() => { for (const t of batch) { failures.get(t.el)?.remove(); failures.delete(t.el); } });
       const prepared = batch.map(t => ({ ...t, parts: splitText(t.source, prefs.provider === 'mymemory' ? 140 : 550), rendered: false }));
+      log.info('translate.start', `provider=${prefs.provider} targets=${targets.length} batch=${batch.length} auto=${!!prefs.auto} comments=${!!prefs.comments}`);
       const partResults = new Map([...partCache].map(([key, value]) => [key, value.text]));
       const partSources = new Map([...partCache].map(([key, value]) => [key, { provider: value.provider, kind: value.kind }]));
       const partErrors = new Map<string, string>();
@@ -605,10 +722,12 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
           if (state.state === 'ready') break;
           if (state.state === 'missing') {
             if (prefs.provider === 'auto') break;
+            log.warn('offline.missing', 'prepareOffline reported missing environment');
             throw new Error('尚未安装完整的离线环境，请运行「安装离线翻译.cmd」。已有模型会保留。');
           }
           if (state.state !== 'starting' || attempt === 29) {
             if (prefs.provider === 'auto') break;
+            log.error('offline.start_failed', `state=${sanitizeLogDetail(state.state ?? 'unknown')} attempts=${attempt + 1}`);
             throw new Error('本地服务未能自动启动。请运行「启动离线翻译.cmd」，并查看离线目录的 on-demand-error.log 和 server-error.log；无需重新下载已有模型。');
           }
           await new Promise(resolve => setTimeout(resolve, 500));
@@ -656,6 +775,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
         } else partResults.set(group[0], translationText(await queueRequest(() => translate(group[0]), signal)));
         } catch (error) {
           if (disposed || generation !== epoch) return;
+          log.error('translate.batch_failed', `provider=${prefs.provider} parts=${group.length} reason=${sanitizeLogDetail(error)}`);
           for (const part of group) if (!partResults.has(part)) partErrors.set(part, userError(error));
           renderFailures(); throw error; // A transport/service outage should not hammer the remaining article.
         }
@@ -669,6 +789,8 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       }
       if (generation === epoch && !disposed) {
         failed = failures.size > 0;
+        if (failed) log.warn('translate.partial', `failed_parts=${failures.size} reason=${sanitizeLogDetail(partErrors.values().next().value)}`);
+        log.info('translate.finish', `provider=${prefs.provider} shown=${records.size} failed=${failures.size} batch=${batch.length}`);
         if (failed) showRecovery(partErrors.values().next().value);
         const origins = [...new Set([...records.values()].map(r => r.provider))].join('、');
         status.classList.toggle('swt-error', failed);
@@ -678,6 +800,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       // Cancellation is not a service failure; a queued automatic source change must resume.
       if (disposed || generation !== epoch) return;
       failed = true;
+      log.error('translate.failed', `provider=${prefs.provider} reason=${sanitizeLogDetail(error)}`);
       showRecovery(error);
       if (generation === epoch && !disposed) {
         status.classList.add('swt-error'); status.textContent = userError(error);
@@ -698,10 +821,49 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   });
   observer.observe(doc.body, { subtree: true, childList: true, characterData: true });
   if (prefs.auto) void run();
-  return () => {
+  // Self-repair: a theme may hide, move or replace our panel after it was mounted.
+  // `repair()` is the cheap integrity check the watcher runs after DOM mutations; it reports
+  // whether the panel is still usable and remounts a fresh one otherwise. `show()` is the
+  // full "bring it back" path used by the Alt+Shift+T hotkey. The hotkey lives in lifecycle.ts
+  // so one key press never triggers two handlers.
+  const checkIntegrity = (): boolean => {
+    const { shell: liveShell, body: liveBody, title: liveTitle } = panelParts();
+    if (!panel.isConnected || !liveShell || !liveBody || !liveTitle) {
+      log.warn('panel.repair', 'inner DOM missing or detached; remounting');
+      if (panel.parentNode) panel.remove();
+      return false;
+    }
+    return true;
+  };
+  const ensureShown = () => {
+    if (!checkIntegrity()) return;
+    const wasHidden = isHidden();
+    enforceVisible();
+    if (wasHidden || isHidden()) log.warn('panel.repair', 'panel was hidden by theme/page styles; visibility restored');
+    if (prefs.folded) setFolded(false);
+    place();
+  };
+  const cleanup = () => {
+    if (disposed) return;
     disposed = true; cancelRun(); clearFailures(); clearTimeout(timer); clearTimeout(reflow); observer.disconnect(); panelResize?.disconnect();
     win.removeEventListener('resize', onReflow); win.removeEventListener('scroll', onReflow, true);
     win.removeEventListener('mousemove', onMove); win.removeEventListener('mouseup', onUp);
-    records.forEach((r, el) => removeTranslation(el, r.node)); records.clear(); unwrapParagraphs(paragraphs); panel.remove(); style.remove();
+    stopLogWatch();
+    records.forEach((r, el) => removeTranslation(el, r.node)); records.clear(); unwrapParagraphs(paragraphs);
+    panel.remove(); pageStyle.remove();
+    log.info('panel.unmount');
   };
+  const handle = (() => cleanup()) as TranslatorHandle;
+  handle.show = () => { if (!disposed) ensureShown(); };
+  handle.repair = () => {
+    if (disposed) return false;
+    if (!checkIntegrity()) return false;
+    if (isHidden()) {
+      // The theme hid the host after mount; restore visibility without a full reflow.
+      log.warn('panel.repair', 'panel was hidden by theme/page styles; visibility restored');
+      enforceVisible();
+    }
+    return panel.isConnected;
+  };
+  return handle;
 }

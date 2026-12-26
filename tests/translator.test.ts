@@ -15,21 +15,31 @@ const waitFor = async (ready: () => boolean, timeout = 3000) => {
   while (!ready() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
   expect(ready()).toBe(true);
 };
+// The panel lives in a shadow root so theme CSS cannot restyle it; tests query through it.
+const panelRoot = (w: Window): ParentNode => {
+  const panel = w.document.querySelector('#swt-panel') as (HTMLElement & { shadowRoot: ShadowRoot | null }) | null;
+  return panel ? (panel.shadowRoot ?? panel) : w.document;
+};
 const click = (w: Window, label: string) => {
-  const b = [...w.document.querySelectorAll('button')].find(b => b.textContent === label)!;
+  // Panel buttons live in the shadow root; failure/retry buttons are appended in the page itself.
+  const panel = [...panelRoot(w).querySelectorAll('button')].find(b => b.textContent === label);
+  const pageButtons = panelRoot(w) === w.document ? [] : [...w.document.querySelectorAll('button')];
+  const b = (panel ?? pageButtons.find(b => b.textContent === label))!;
   expect(b).toBeDefined(); b.click();
 };
+const q = (w: Window, selector: string) => panelRoot(w).querySelector(selector) as HTMLElement;
+const qa = (w: Window, selector: string) => [...panelRoot(w).querySelectorAll(selector)] as HTMLElement[];
 const good = async (s: string) => JSON.stringify({ ok: true, text: `中文 ${s}` });
 
 test('first use explains scope and sources without translating or forgetting the acknowledgement', () => {
   const w = page(); let calls = 0;
   const bridge = async (s: string) => { calls++; return good(s); };
   let stop = mountTranslator(w.document as any, bridge, async () => true);
-  expect(w.document.querySelector('.swt-intro')!.textContent).toContain('需联网');
-  expect(w.document.querySelector('#swt-panel')!.textContent).toContain('不生成 Mod 汉化文件');
+  expect(q(w, '.swt-intro').textContent).toContain('需联网');
+  expect(panelRoot(w).textContent).toContain('不生成 Mod 汉化文件');
   expect(calls).toBe(0); click(w, '知道了'); stop();
   stop = mountTranslator(w.document as any, bridge, async () => true);
-  expect(w.document.querySelector('.swt-intro')).toBeNull(); stop();
+  expect(q(w, '.swt-intro')).toBeNull(); stop();
 });
 
 test('failed paragraph can retry alone while later batches and successful parts survive', async () => {
@@ -78,7 +88,7 @@ test('retrying a split paragraph reuses successful chunks instead of retranslati
       : { ok: true, text: '中文分片', provider: 'offline' }) };
   });
   click(w, '翻译本页'); await waitFor(() => !!w.document.querySelector('.swt-failure'));
-  await waitFor(() => !w.document.querySelector<HTMLButtonElement>('#swt-panel .swt-primary')!.disabled);
+    await waitFor(() => !(q(w, '.swt-primary') as HTMLButtonElement).disabled);
   const previous = calls.length; broken = false; click(w, '重试此段');
   await waitFor(() => !!w.document.querySelector('.swt-translation'));
   expect(calls.slice(previous)).toEqual([[failedChunk]]); stop();
@@ -124,7 +134,7 @@ test('missing offline installation gives guidance and never translates online in
     translated = true; return { ok: true, items: [{ ok: true, text: 'unexpected' }] };
   }, { importDictionary: async () => true, prepareOffline: async () => ({ ok: true, state: 'missing' }) } as any);
   click(w, '翻译本页'); await tick();
-  expect(translated).toBe(false); expect(w.document.querySelector('[role=status]')!.textContent).toContain('安装离线翻译'); stop();
+  expect(translated).toBe(false); expect(q(w, '[role=status]').textContent).toContain('安装离线翻译'); stop();
 });
 
 test('restoring while offline service starts cancels translation without late results', async () => {
@@ -162,7 +172,7 @@ test('library update paragraphs translate directly below each original and resto
   const stop = mountTranslator(w.document as any, good, async () => true,
     async texts => ({ ok: true, items: texts.map(text => ({ ok: true, text: '中文 ' + text, provider: 'offline' })) }));
   click(w as any, '翻译本页');
-  await waitFor(() => w.document.querySelector('[role=status]')!.textContent!.includes('已完成'));
+  await waitFor(() => q(w, '[role=status]').textContent!.includes('已完成'));
   const body = w.document.querySelector('.EventDetailsBody')!;
   expect(body.querySelectorAll('.swt-translation')).toHaveLength(7);
   const segments = [...body.querySelectorAll('[data-swt-segment]')];
@@ -280,14 +290,14 @@ test('native RPC timeout is explained in Chinese without exposing framework Engl
   const w = page();
   const stop = mountTranslator(w.document as any, async () => { throw new Error('Millennium Error: RPC timeout for child: local.workshop.translator'); }, async () => true);
   click(w, '翻译本页'); await tick();
-  const text = w.document.querySelector('[role=status]')!.textContent!;
+  const text = q(w, '[role=status]').textContent!;
   expect(text).toContain('超时'); expect(text).not.toContain('Millennium Error'); expect(text).not.toContain('local.workshop.translator');
   stop();
 });
 
 test('source recommendations put the local model first and explain every option', () => {
   const w = page(); const stop = mountTranslator(w.document as any, good, async () => true);
-  const options = [...w.document.querySelectorAll('select option')];
+  const options = qa(w, 'select option');
   expect(options[0].getAttribute('value')).toBe('offline');
   expect(options[0].textContent).toContain('首选推荐');
   expect(options.every(o => /首选推荐|推荐|备用|应急/.test(o.textContent!))).toBe(true);
@@ -303,7 +313,7 @@ test('provider selection cancels old work, clears prior results and persists sou
   expect(w.document.querySelector('.swt-translation')!.getAttribute('data-swt-label')).toContain('MyMemory');
   click(w, '还原'); click(w, '翻译本页'); await tick();
   expect(w.document.querySelector('.swt-translation')!.getAttribute('data-swt-label')).toContain('MyMemory');
-  const select = w.document.querySelector('select')!;
+  const select = q(w, 'select')!;
   select.value = 'offline'; select.dispatchEvent(new w.Event('change'));
   expect(w.document.querySelector('.swt-translation')).toBeNull();
   click(w, '翻译本页'); await tick();
@@ -321,14 +331,14 @@ test('batch partial failures preserve successful results and label glossary matc
   expect(w.document.querySelectorAll('.swt-translation')).toHaveLength(1);
   expect(w.document.querySelector('.swt-translation')!.getAttribute('data-swt-label')).toContain('词库匹配');
   expect(w.document.querySelector('.swt-failure')!.textContent).toContain('本地词库未命中');
-  expect(w.document.querySelector('[role=status]')!.textContent).toContain('1 段未完成'); stop();
+  expect(q(w, '[role=status]').textContent).toContain('1 段未完成'); stop();
 });
 
 test('switching source during an in-flight response cannot render the previous source result', async () => {
   const w = page(); let resolve!: (x: unknown) => void;
   const stop = mountTranslator(w.document as any, good, async () => true, () => new Promise(r => resolve = r));
   click(w, '翻译本页');
-  const select = w.document.querySelector('select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
+  const select = q(w, 'select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
   resolve({ ok: true, items: [{ ok: true, text: '旧结果', provider: 'google' }] }); await tick();
   expect(w.document.querySelector('.swt-translation')).toBeNull(); stop();
 });
@@ -342,7 +352,7 @@ test('automatic mode resumes the new source after cancelling the previous in-fli
     return { ok: true, items: texts.map(() => ({ ok: true, text: '新来源译文', provider })) };
   });
   await waitFor(() => providers.length === 1);
-  const select = w.document.querySelector('select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
+  const select = q(w, 'select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
   release({ ok: true, items: [{ ok: true, text: '旧来源译文', provider: 'google' }] });
   await tick(); await tick(); expect(providers).toEqual(['google', 'dictionary']);
   expect(w.document.querySelector('.swt-translation')!.textContent).toBe('新来源译文'); stop();
@@ -355,7 +365,7 @@ test('automatic source change also resumes when an offline readiness check was p
     providers.push(provider!); return { ok: true, items: texts.map(() => ({ ok: true, text: '新来源译文', provider })) };
   }, { importDictionary: async () => true, prepareOffline: () => new Promise(resolve => release = resolve) });
   await waitFor(() => !!release);
-  const select = w.document.querySelector('select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
+  const select = q(w, 'select')!; select.value = 'dictionary'; select.dispatchEvent(new w.Event('change'));
   release({ ok: true, state: 'ready' }); await tick(); await tick();
   expect(providers).toEqual(['dictionary']); stop();
 });
@@ -376,7 +386,7 @@ test('Steam bridge decoded objects render successfully without parsing object as
   const stop = mountTranslator(w.document as any,
     async () => ({ ok: true, text: '野外帐篷', cached: true }), async () => true);
   click(w, '翻译本页'); await tick();
-  const message = w.document.querySelector('[role=status]')!.textContent;
+  const message = q(w, '[role=status]').textContent;
   expect(w.document.querySelector('.swt-translation')?.textContent).toBe('野外帐篷');
   expect(message).toContain('已完成');
   stop();
@@ -388,7 +398,7 @@ test('Steam bridge object errors preserve the service error and allow retry', as
     ? { ok: false, error: '翻译服务连接失败（429）' }
     : { ok: true, text: '野外帐篷' }, async () => true);
   click(w, '翻译本页'); await tick();
-  expect(w.document.querySelector('[role=status]')!.textContent).toBe('翻译服务连接失败（429）');
+  expect(q(w, '[role=status]').textContent).toBe('翻译服务连接失败（429）');
   fail = false; click(w, '重试翻译'); await tick();
   expect(w.document.querySelector('.swt-translation')!.textContent).toBe('野外帐篷'); stop();
 });
@@ -398,7 +408,7 @@ test('invalid bridge payloads show readable errors without altering original tex
     const w = page(); const stop = mountTranslator(w.document as any, async () => payload, async () => true);
     click(w, '翻译本页'); await tick();
     expect(w.document.querySelector('.swt-translation')).toBeNull();
-    expect(w.document.querySelector('[role=status]')!.textContent).toMatch(/翻译服务/);
+  expect(q(w, '[role=status]').textContent).toMatch(/翻译服务/);
     expect(originalText(w.document.querySelector('.workshopItemTitle') as any)).toBe('Field Tents'); stop();
   }
 });
@@ -469,7 +479,7 @@ test('errors preserve originals and allow retry', async () => {
     return good(s);
   }, async () => true);
   click(w, '翻译本页'); await tick();
-  expect(w.document.querySelector('[role=status]')!.textContent).toBe('网络不通');
+  expect(q(w, '[role=status]').textContent).toBe('网络不通');
   expect(originalText(w.document.querySelector('.workshopItemTitle') as any)).toBe('Field Tents');
   fail = false; click(w, '重试翻译'); await tick();
   expect(w.document.querySelectorAll('.swt-translation')).toHaveLength(1); stop();
@@ -488,7 +498,7 @@ test('repeated scans do not retranslate or duplicate inserted translations', asy
 
 test('automatic mode picks up newly loaded items and comments stay opt-in', async () => {
   const w = page(); const stop = mountTranslator(w.document as any, good, async () => true);
-  const inputs = w.document.querySelectorAll<HTMLInputElement>('input');
+  const inputs = qa(w, 'input') as HTMLInputElement[];
   inputs[0].click(); await tick();
   const next = w.document.createElement('div'); next.className = 'workshopItemTitle'; next.textContent = 'Animal Cuddling';
   w.document.body.append(next);
@@ -517,12 +527,12 @@ test('the fold button shrinks the panel and the choice survives a page navigatio
   expect(panel().classList.contains('swt-folded')).toBe(false);
   click(w, '−');
   expect(panel().classList.contains('swt-folded')).toBe(true);
-  expect((w.document.querySelector('.swt-body') as HTMLElement).hidden).toBe(true);
+  expect(q(w, '.swt-body').hidden).toBe(true);
   expect(w.localStorage.getItem('swt.preferences.v1')).toContain('"folded":true');
   stop();
   stop = mountTranslator(w.document as any, good, async () => true);
   expect(panel().classList.contains('swt-folded')).toBe(true);
-  expect((w.document.querySelector('.swt-body') as HTMLElement).hidden).toBe(true);
+  expect(q(w, '.swt-body').hidden).toBe(true);
   stop();
 });
 
@@ -530,7 +540,7 @@ test('the panel can be dragged off the corner and stays where the player put it'
   const w = page();
   let stop = mountTranslator(w.document as any, good, async () => true);
   const panel = () => w.document.querySelector('#swt-panel') as HTMLElement;
-  const handle = panel().querySelector('strong')!;
+  const handle = q(w, 'strong')!;
   handle.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 }));
   w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: 200, clientY: 150 }));
   w.dispatchEvent(new w.MouseEvent('mouseup', {}));
@@ -567,7 +577,7 @@ test('expanding help reclamps a saved panel after its height changes', async () 
   const stop = mountTranslator(w.document as any, good, async () => true);
   const panel = w.document.querySelector('#swt-panel') as HTMLElement;
   Object.defineProperty(panel, 'offsetHeight', { value: 400 });
-  const help = panel.querySelector('details')!;
+  const help = q(w, 'details')!;
   help.dispatchEvent(new w.Event('toggle'));
   await new Promise(resolve => setTimeout(resolve, 180));
   expect(parseFloat(panel.style.top) + 400).toBeLessThanOrEqual(520);
@@ -576,7 +586,7 @@ test('expanding help reclamps a saved panel after its height changes', async () 
 
 test('click jitter on a title does not pin the panel position', () => {
   const w = page(); const stop = mountTranslator(w.document as any, good, async () => true);
-  const handle = w.document.querySelector('#swt-panel strong')!;
+  const handle = q(w, 'strong')!;
   handle.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, clientX: 100, clientY: 100 }));
   w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: 101, clientY: 101 }));
   w.dispatchEvent(new w.MouseEvent('mouseup'));

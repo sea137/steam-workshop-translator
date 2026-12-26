@@ -8,7 +8,48 @@ local dictionary
 local root = millennium.steam_path() .. "/millennium/config/"
 local cache_file = root .. "workshop-translator-cache.json"
 local dictionary_file = root .. "haijing-dictionary.json"
+local log_file = root .. "haijing-tools.log"
+local LOG_LIMIT = 512 * 1024
 local valid_sources = { auto = true, google = true, mymemory = true, offline = true, dictionary = true }
+
+-- A theme can hide the on-page panel, so key plugin events are also mirrored to a plain text
+-- file. Callers only pass event summaries: never page text, translations, cookies or keys.
+local function append_log(text)
+    if type(text) ~= "string" or #text == 0 then return false end
+    pcall(fs.create_directories, root)
+    local ok, size = pcall(function()
+        local f = io.open(log_file, "rb")
+        if not f then return 0 end
+        local n = f:seek("end") or 0
+        f:close()
+        return n
+    end)
+    size = ok and size or 0
+    if size > LOG_LIMIT then
+        local old = io.open(log_file, "rb")
+        local tail = ""
+        if old then tail = old:read("*a") or ""; old:close() end
+        tail = tail:sub(-math.floor(LOG_LIMIT / 2))
+        local nl = tail:find("\n")
+        if nl then tail = tail:sub(nl + 1) end
+        local trimmed = io.open(log_file, "wb")
+        if trimmed then trimmed:write(tail); trimmed:close() end
+    end
+    local file = io.open(log_file, "ab")
+    if not file then return false end
+    local written = file:write(text); file:close()
+    return written ~= nil
+end
+
+---@ffi
+---@param payload string
+---@return string
+function appendRuntimeLog(payload)
+    if type(payload) ~= "string" or #payload == 0 or #payload > 20000 then
+        return json.encode({ ok = false, error = "log payload invalid" })
+    end
+    return json.encode({ ok = append_log(payload) })
+end
 
 local function read_json(path, limit)
     local file = io.open(path, "rb")

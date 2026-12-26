@@ -26,12 +26,13 @@ const assert = require('node:assert/strict');
       const stop = window.mountTranslator(document, async () => ({}), async () => true, async texts => ({ ok: true,
         items: texts.map(() => ({ ok: true, text: '这是一段用于验证阅读位置保持的中文译文。'.repeat(4), provider: 'offline' })) }));
       const original = anchor.getBoundingClientRect().top;
-      [...document.querySelectorAll('#swt-panel button')].find(b => b.textContent === '翻译本页').click();
+      const panelRoot = document.querySelector('#swt-panel').shadowRoot;
+      [...panelRoot.querySelectorAll('button')].find(b => b.textContent === '翻译本页').click();
       const deadline = Date.now() + 6000;
       while (document.querySelectorAll('.swt-translation').length < 20 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
       const translated = anchor.getBoundingClientRect().top;
       const count = document.querySelectorAll('.swt-translation').length;
-      [...document.querySelectorAll('#swt-panel button')].find(b => b.textContent === '还原').click();
+      [...panelRoot.querySelectorAll('button')].find(b => b.textContent === '还原').click();
       const afterRestore = anchor.getBoundingClientRect().top;
       stop(); return { unprotectedJump, before, inserted, restored, original, translated, afterRestore, count };
     });

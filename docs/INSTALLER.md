@@ -2,7 +2,7 @@
 
 ## 安装结束看哪里
 
-安装摘要明确区分“文件已安装，还需启用”和“失败阶段”。窗口由 pause 保留，摘要另存于 `%LOCALAPPDATA%\HaijingTools\installer\last-install-summary.txt`。启动 Steam → Millennium → Plugins → 启用海京Tools，然后在支持页面确认 0.3.9 面板并翻译一段。
+安装摘要明确区分“文件已安装，还需启用”和“失败阶段”。窗口由 pause 保留，摘要另存于 `%LOCALAPPDATA%\HaijingTools\installer\last-install-summary.txt`。启动 Steam → Millennium → Plugins → 启用海京Tools，然后在支持页面确认 0.4.0 面板并翻译一段。
 
 安装器自动读取 HKCU 或 HKLM 的 Steam 注册信息；识别不到时可在解压目录运行 `Install.cmd -SteamPath "E:\Steam"`。
 

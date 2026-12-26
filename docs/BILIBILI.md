@@ -2,6 +2,12 @@
 
 以下是草稿，可直接修改后使用；未替你发布到哔哩哔哩。
 
+## 0.4.0 更新动态
+
+海京Tools 更新到 0.4.0 了！这次主要解决「用了主题插件后翻译窗口不出现」的问题：面板改用独立的 Shadow DOM 样式，主题怎么改都影响不到它；面板被隐藏或移除时也会自动恢复。新增 **Alt+Shift+T** 快捷键，随时把面板叫回来。
+
+还加了「运行日志」：面板底部可以查看、复制、导出最近的插件事件和错误摘要（不记录原文、译文、账号或 Cookie）。遇到问题请把日志和完整错误截图一起发来，这次能在日志里看到大家的问题了。
+
 ## 0.3.9 更新动态
 
 海京Tools 更新到 0.3.9 了！这次主要改善长公告的阅读体验：某一段翻译失败，后面的内容会继续；失败段落可以单独重试，已经翻好的内容会保留。还调整了请求排队和插入译文时的滚动位置，减少重复请求和阅读跳动。
@@ -88,7 +94,7 @@ DNS 错误请提供实际出错页面的地址或域名，B站生成的错误文
 
 下载放这里：https://github.com/sea137/steam-workshop-translator/releases/latest
 
-请下载 **Assets 里的 HaijingTools-v0.3.9-Windows-WithModel.zip**，普通用户不用下载 Source code。解压后退出 Steam，运行 Install.cmd；重新打开 Steam，到 Millennium → Plugins 启用「海京Tools」。工坊右下角的功能面板叫「海京翻译工具」。
+请下载 **Assets 里的 HaijingTools-v0.4.0-Windows-WithModel.zip**，普通用户不用下载 Source code。解压后退出 Steam，运行 Install.cmd；重新打开 Steam，到 Millennium → Plugins 启用「海京Tools」。工坊右下角的功能面板叫「海京翻译工具」。
 
 连接失败先检查当前网络能否访问 Google。反馈请带上插件版本、公开工坊链接和错误截图，注意遮住账号信息。
 

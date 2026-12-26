@@ -78,3 +78,4 @@ if __name__ == '__main__':
             runpy.run_path(str(Path(__file__).with_name('backend_test.py')), run_name='__main__')
             runpy.run_path(str(Path(__file__).with_name('providers_test.py')), run_name='__main__')
             runpy.run_path(str(Path(__file__).with_name('offline_runtime_test.py')), run_name='__main__')
+            runpy.run_path(str(Path(__file__).with_name('runtime_log_test.py')), run_name='__main__')

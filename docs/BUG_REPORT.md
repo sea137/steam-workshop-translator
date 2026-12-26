@@ -11,6 +11,8 @@ Steam 无法启动：说明“无窗口 / 闪退”还是“能打开但无法�
 
 本地服务启动失败：保留启动脚本窗口里的完整错误；需要日志时提供 `%LOCALAPPDATA%\HaijingTools\offline\server-error.log` 或 `on-demand-error.log` 相关片段。翻译失败不等于模型丢失，不必立即重新下载。
 
+**面板不显示（例如使用主题插件后）**：0.4.0 起先按 `Alt+Shift+T` 尝试重新显示面板；若仍不出现，请附上 `Steam\millennium\config\haijing-tools.log` 的最后几十行，或面板内「运行日志（排查问题用）」→「导出日志」生成的文件。该日志不含原文、译文、账号或 Cookie。
+
 ## 复制后填写
 
 ```text
@@ -22,6 +24,7 @@ Windows / Steam 正式版或测试版：
 完整错误文字：
 是否使用 302 / 代理 / 加速器：
 错误窗口截图：（在反馈处附图）
+海京Tools 运行日志：（面板内导出，或附 haijing-tools.log）
 ```
 
 在 [GitHub Issues](https://github.com/sea137/steam-workshop-translator/issues) 或发布视频评论区反馈。评论区不能附图时可以私信截图，并说明对应问题。
@@ -33,3 +36,5 @@ Windows / Steam 正式版或测试版：
 - 单凭 DNS 错误或“安装后打不开”不能确定原因，需要相同页面与停用前后的对照。不要直接删除 Steam、游戏或模型，也不要盲目修改 DNS、hosts。
 
 0.3.9 起可运行安装包「体检.cmd」，并用「导出诊断报告.cmd」生成不含本机路径等敏感内容的状态报告，与实际错误截图一起反馈。
+
+0.4.0 起面板改为 Shadow DOM 独立样式，不受主题插件 CSS 影响；面板被隐藏或移除时自动重挂，也可以随时按 **Alt+Shift+T** 重新显示。使用主题插件后仍看不到面板，请附上运行日志（见上）。
