@@ -2,7 +2,19 @@
 
 ## 面板不见了 / 主题插件导致窗口不出现
 
-0.4.0 起面板使用独立的 Shadow DOM 样式，主题插件无法再隐藏或改写面板。如果面板仍没出现：先按 **Alt+Shift+T** 重新显示（收起时会展开）；仍无效时，打开 `Steam\millennium\config\haijing-tools.log` 查看最近的 `panel.mount` / `lifecycle.*` 事件并反馈给作者。面板可见后，底部「运行日志（排查问题用）」可以复制或导出同样内容。
+面板使用独立的 Shadow DOM 样式，主题插件无法再隐藏或改写面板。如果面板仍没出现：先按 **Alt+Shift+T** 重新显示（收起时会展开）。
+
+在 Steam 内置浏览器里打开网页版工坊（`https://steamcommunity.com/workshop/...` 或 `sharedfiles/filedetails/...`）或商店新闻（`https://store.steampowered.com/news/app/...`）时，0.4.1 起无需刷新也会自动挂载面板；若刚升级，请先退出并重启 Steam 再测试。商店购买/收银台页（`checkout.steampowered.com`）不注入。
+
+仍无效时，打开 `Steam\millennium\config\haijing-tools.log` 查看最近的事件并反馈给作者：
+- `plugin.load version=0.4.2` / `plugin.frontend_start`：后端与前端是否加载。
+- `bridge.attach`：是否成功给网页版 target 注入脚本；`bridge.inject_failed` 会带失败原因。
+- `bridge.page_start` / `panel.mount version=0.4.2 url=...`：网页主世界是否启动、面板是否挂载。
+- `panel.mount` / `lifecycle.*`：库内更新弹窗等 `steamloopback.host` 页面的挂载情况。
+
+面板可见后，底部「运行日志（排查问题用）」可以复制或导出同样内容。
+
+**公告阅读器打不开或没有内容（0.4.2 起）**：在游戏库「新情报速递」、更新公告弹窗或商店游戏新闻页，先按 **Alt+Shift+T** 显示面板，再点击面板上的「公告阅读器」。阅读器从 Steam 官方公告接口读取内容，需要能访问 `store.steampowered.com`；若页面没有识别出游戏 AppID，可在阅读器顶部手动输入游戏 AppID 后点「读取」。日志里对应 `reader.open`、`reader.list`、`reader.article` 事件，失败时看 `reader.list_failed` / `reader.article_failed` / `reader.translate_unit_failed` 的原因。
 
 日志只记录插件事件和错误摘要，不包含原文、译文、账号、Cookie 或密钥；本机用户名路径与邮箱已脱敏。发送前仍可自行检查一遍。
 

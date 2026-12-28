@@ -1,4 +1,5 @@
 import { isSupportedSteamDocument, mountTranslator, Translate, TranslateBatch, TranslatorHandle } from './translator';
+import { mountNewsReader, NewsReaderHandle } from './newsReader';
 import { runtimeLog } from './runtimeLog';
 
 type Services = {
@@ -9,9 +10,16 @@ type Services = {
   prepareOffline?: () => Promise<unknown>;
   version?: string;
   log?: ReturnType<typeof runtimeLog>;
+  /** Millennium's classMapList (semantic → hashed CSS module names) for the current client build. */
+  classMapList?: unknown;
+  /** Optional JSON getter (defaults to page fetch; tests inject a stub). Used by the news reader. */
+  getJson?: (url: string) => Promise<unknown>;
 };
 
-type Mounted = { doc: Document; cleanup: () => void; handle: TranslatorHandle };
+type Mounted = {
+  doc: Document; cleanup: () => void; handle: TranslatorHandle;
+  reader?: NewsReaderHandle;
+};
 
 const active = new WeakMap<Document, Mounted>();
 const panelIn = (doc: Document): Element | null => {
@@ -43,6 +51,16 @@ export function bindHotkey(doc: Document, show: () => void): () => void {
   return () => win.removeEventListener('keydown', onKey);
 }
 
+/** Default JSON getter for the reader: fetch with cookies from the page context. */
+function pageGetJson(doc: Document, url: string): Promise<unknown> {
+  const win = doc.defaultView!;
+  return Promise.resolve(win.fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } }))
+    .then(response => {
+      if (!response.ok) throw new Error(`Steam 公告接口返回 ${response.status}。`);
+      return response.json();
+    });
+}
+
 /** The library opens news in-place, without a URL change or a WebKit navigation. */
 export function watchSteamDocument(doc: Document, services: Services) {
   const win = doc.defaultView!;
@@ -53,7 +71,7 @@ export function watchSteamDocument(doc: Document, services: Services) {
   let pending: ReturnType<typeof setTimeout> | undefined;
   const sync = () => {
     if (disposed) return;
-    const supported = isSupportedSteamDocument(doc);
+    const supported = isSupportedSteamDocument(doc, services.classMapList);
     if (mounted && (!supported || previous !== doc.URL || !panelUsable(mounted))) {
       if (supported && previous === doc.URL) log.warn('lifecycle.remount', `url=${doc.URL.split('?')[0]}`);
       try { mounted.cleanup(); } catch (error) { log.warn('lifecycle.cleanup_failed', error); }
@@ -63,9 +81,20 @@ export function watchSteamDocument(doc: Document, services: Services) {
     previous = doc.URL;
     if (supported && !mounted) {
       try {
+        const reader = mountNewsReader(doc, {
+          translate: services.translate,
+          translateBatch: services.translateBatch,
+          getJson: services.getJson ?? (url => pageGetJson(doc, url)),
+          log,
+        });
         const handle = mountTranslator(doc, services.translate, services.clearCache,
-          services.translateBatch, { importDictionary: services.importDictionary, prepareOffline: services.prepareOffline, log });
-        mounted = { doc, cleanup: handle, handle };
+          services.translateBatch, { importDictionary: services.importDictionary, prepareOffline: services.prepareOffline, log, classMapList: services.classMapList, openReader: () => reader.open() });
+        mounted = {
+          doc,
+          cleanup: () => { try { reader.dispose(); } finally { handle(); } },
+          handle,
+          reader,
+        };
         active.set(doc, mounted);
       } catch (error) {
         log.error('lifecycle.mount_failed', error);

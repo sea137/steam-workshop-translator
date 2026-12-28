@@ -7,7 +7,7 @@ $report = Get-HaijingInstallReport -SteamPath $SteamPath -OfflineRoot $OfflineRo
 $json = $report | ConvertTo-Json -Depth 8
 if ($AsJson) { Write-Output $json }
 else {
-    Write-Host '海京Tools 0.4.0 安装体检（只读）'
+    Write-Host '海京Tools 0.4.2 安装体检（只读）'
     $labels = @{ pass = '通过'; pending = '待确认'; warning = '注意'; fail = '失败' }
     foreach ($check in $report.checks) {
         Write-Host ('[{0}] {1}' -f $labels[$check.state], $check.message)

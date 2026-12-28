@@ -57,7 +57,7 @@ local function decoded(response)
 end
 
 local function options(timeout)
-    return { timeout = timeout or 5, verify_ssl = true, follow_redirects = false, user_agent = "HaijingTools/0.3.1" }
+    return { timeout = timeout or 5, verify_ssl = true, follow_redirects = false, user_agent = "HaijingTools/0.4.2" }
 end
 
 local function cooling(id)
@@ -133,11 +133,48 @@ end
 -- These optional sources are explicitly English -> Simplified Chinese.
 -- Refuse known other scripts instead of sending an incorrect source-language claim.
 local function english(text)
-    if not text:find("%a") then return false end
-    for _, cp in codepoints(text) do
-        if (cp >= 0x3040 and cp <= 0x30ff) or (cp >= 0x400 and cp <= 0x52f) or (cp >= 0xac00 and cp <= 0xd7af) then return false end
+    -- Latin-only text is safe for English -> Chinese engines. Refuse Japanese kana,
+    -- Korean, Cyrillic, Chinese ideographs, Arabic, Thai, Devanagari and Greek so
+    -- mixed-script paragraphs do not silently corrupt machine output.
+    local ok_cp, iterator = pcall(codepoints, text)
+    if not ok_cp or not iterator then return false end
+    for _, cp in iterator do
+        if (cp >= 0x0370 and cp <= 0x03ff)
+            or (cp >= 0x0400 and cp <= 0x052f)
+            or (cp >= 0x0600 and cp <= 0x06ff)
+            or (cp >= 0x0900 and cp <= 0x097f)
+            or (cp >= 0x0e00 and cp <= 0x0e7f)
+            or (cp >= 0x1100 and cp <= 0x11ff)
+            or (cp >= 0x3040 and cp <= 0x30ff)
+            or (cp >= 0x3400 and cp <= 0x4dbf)
+            or (cp >= 0x4e00 and cp <= 0x9fff)
+            or (cp >= 0xac00 and cp <= 0xd7af)
+            or (cp >= 0xf900 and cp <= 0xfaff)
+            or (cp >= 0xff65 and cp <= 0xff9f) then
+            return false
+        end
     end
-    return true
+    return text:find("%a") ~= nil
+end
+
+-- Partition a batch instead of rejecting all items when one paragraph is not
+-- English. Returns dense `output` (false at unsupported/failed indices) so callers
+-- using ipairs() over the original `texts` never shift translation positions.
+local function partition_english(texts)
+    local supported, positions, output = {}, {}, {}
+    for i = 1, #texts do output[i] = false end
+    for i, text in ipairs(texts) do
+        if english(text) then
+            supported[#supported + 1] = text
+            positions[#positions + 1] = i
+        end
+    end
+    return supported, positions, output
+end
+
+local function combine_errors(first, second)
+    if first and first ~= "" then return first .. " " .. second end
+    return second
 end
 
 local function byte_chunks(text)
@@ -164,13 +201,19 @@ local function entities(text)
 end
 
 function engines.mymemory(texts)
+    local supported, positions, output = partition_english(texts)
+    local lang_err = #supported < #texts and "MyMemory \229\164\135\231\148\168\230\186\144\228\187\133\230\148\175\230\140\129\232\139\177\232\175\173\229\136\176\231\174\128\228\189\147\228\184\173\230\150\135\239\188\155\233\157\158\232\139\177\230\150\135\230\174\181\232\144\189\232\175\183\230\148\185\231\148\168 Google \230\136\150\227\128\140\232\135\170\229\138\168\229\136\135\230\141\162\227\128\141\227\128\130" or nil
+    if #supported == 0 then return nil, lang_err end
     local err = cooling("mymemory")
-    if err then return nil, "MyMemory\239\188\154" .. err end
-    local output = {}
-    for i, text in ipairs(texts) do
-        if not english(text) then return nil, "MyMemory \229\164\135\231\148\168\230\186\144\231\155\174\229\137\141\228\187\133\230\148\175\230\140\129\232\139\177\232\175\173\229\136\176\231\174\128\228\189\147\228\184\173\230\150\135\239\188\140\232\175\183\230\148\185\231\148\168 Google\227\128\130" end
+    if err then
+        local combined = lang_err and combine_errors("MyMemory" .. err, lang_err) or ("MyMemory" .. err)
+        return output, combined
+    end
+    for index, text in ipairs(supported) do
         local pieces = {}
+        local failed = false
         for _, chunk in ipairs(byte_chunks(text)) do
+            if os.time() >= deadline then failed = true; break end
             local response = perform("https://api.mymemory.translated.net/get?langpair=en%7Czh-CN&q=" .. encode(chunk), options(5))
             local value = decoded(response)
             local status = response and response.status or 0
@@ -178,49 +221,72 @@ function engines.mymemory(texts)
             if status ~= 200 then
                 cooldown.mymemory = os.time() + ((status == 403) and 3600 or 60)
                 cooldown_reason.mymemory = "MyMemory \230\154\130\228\184\141\229\143\175\231\148\168\230\136\150\229\133\141\232\180\185\233\162\157\229\186\166\229\183\178\231\148\168\229\174\140\239\188\136" .. status .. "\239\188\137\227\128\130"
-                return output, "MyMemory \230\154\130\228\184\141\229\143\175\231\148\168\230\136\150\229\133\141\232\180\185\233\162\157\229\186\166\229\183\178\231\148\168\229\174\140\239\188\136" .. status .. "\239\188\137\227\128\130\229\143\175\229\136\135\230\141\162 Google \230\136\150\230\156\172\229\156\176\230\168\161\229\158\139\227\128\130"
+                local msg = "MyMemory \230\154\130\228\184\141\229\143\175\231\148\168\230\136\150\229\133\141\232\180\185\233\162\157\229\186\166\229\183\178\231\148\168\229\174\140\239\188\136" .. status .. "\239\188\137\227\128\130\229\143\175\229\136\135\230\141\162 Google \230\136\150\230\156\172\229\156\176\230\168\161\229\158\139\227\128\130"
+                return output, lang_err and combine_errors(msg, lang_err) or msg
             end
             local result = value and type(value.responseData) == "table" and value.responseData.translatedText
             if type(result) ~= "string" or result == "" or result:find("MYMEMORY WARNING", 1, true) then
-                return nil, "MyMemory \232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\230\136\150\233\162\157\229\186\166\228\184\141\232\182\179\239\188\140\232\175\183\229\136\135\230\141\162\231\191\187\232\175\145\230\186\144\227\128\130"
+                local msg = "MyMemory \232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\230\136\150\233\162\157\229\186\166\228\184\141\232\182\179\239\188\140\232\175\183\229\136\135\230\141\162\231\191\187\232\175\145\230\186\144\227\128\130"
+                return output, lang_err and combine_errors(msg, lang_err) or msg
             end
             pieces[#pieces + 1] = entities(result)
         end
-        output[i] = table.concat(pieces)
+        if failed then
+            local msg = "\231\191\187\232\175\145\232\175\183\230\177\130\232\182\133\230\151\182\239\188\140\232\175\183\231\168\141\229\144\142\233\135\141\232\175\149\230\136\150\229\136\135\230\141\162\230\157\165\230\186\144\227\128\130"
+            return output, lang_err and combine_errors(msg, lang_err) or msg
+        end
+        output[positions[index]] = table.concat(pieces)
     end
-    return output
+    return output, lang_err
 end
 
 function engines.offline(texts)
-    for _, text in ipairs(texts) do
-        if not english(text) then return nil, "\230\156\172\229\156\176\230\168\161\229\158\139\231\155\174\229\137\141\228\187\133\230\148\175\230\140\129\232\139\177\232\175\173\229\136\176\231\174\128\228\189\147\228\184\173\230\150\135\227\128\130" end
-    end
+    local supported, positions, output = partition_english(texts)
+    local lang_err = #supported < #texts and "\230\156\172\229\156\176\230\168\161\229\158\139\231\155\174\229\137\141\228\187\133\230\148\175\230\140\129\232\139\177\232\175\173\229\136\176\231\174\128\228\189\147\228\184\173\230\150\135\239\188\155\233\157\158\232\139\177\230\150\135\230\174\181\232\144\189\229\183\178\232\183\179\232\191\135\239\188\140\229\143\175\230\148\185\231\148\168 Google \230\136\150\227\128\140\232\135\170\229\138\168\229\136\135\230\141\162\227\128\141\227\128\130" or nil
+    if #supported == 0 then return nil, lang_err end
     local opts = options(8)
     opts.proxy = ""
     opts.headers = { ["Content-Type"] = "application/json" }
     -- Use the generic API: the pinned framework's POST convenience wrapper does
     -- not forward its constructed options at Lua stack index 2.
     opts.method = "POST"
-    opts.data = json.encode({ texts = texts })
+    opts.data = json.encode({ texts = supported })
     local response, transport_error = perform("http://127.0.0.1:17653/translate", opts)
     if not response then
         local reason = tostring(transport_error or ""):lower()
+        local msg
         if reason:find("timeout", 1, true) or reason:find("timed out", 1, true) or os.time() >= deadline then
-            return nil, "\230\156\172\229\156\176\231\191\187\232\175\145\231\173\137\229\190\133\232\182\133\230\151\182\239\188\140\230\168\161\229\158\139\229\143\175\232\131\189\228\187\141\229\156\168\229\164\132\231\144\134\228\184\138\228\184\128\230\137\185\227\128\130\232\175\183\231\168\141\231\173\137\229\144\142\233\135\141\232\175\149\239\188\140\229\139\191\232\191\158\231\187\173\231\130\185\229\135\187\230\136\150\230\184\133\231\188\147\229\173\152\239\188\155\230\140\129\231\187\173\232\182\133\230\151\182\229\143\175\233\135\141\229\144\175\231\166\187\231\186\191\231\191\187\232\175\145\230\156\141\229\138\161\239\188\140\229\183\178\229\174\137\232\163\133\231\154\132\230\168\161\229\158\139\230\151\160\233\156\128\233\135\141\230\150\176\228\184\139\232\189\189\227\128\130"
+            msg = "\230\156\172\229\156\176\231\191\187\232\175\145\231\173\137\229\190\133\232\182\133\230\151\182\239\188\140\230\168\161\229\158\139\229\143\175\232\131\189\228\187\141\229\156\168\229\164\132\231\144\134\228\184\138\228\184\128\230\137\185\227\128\130\232\175\183\231\168\141\231\173\137\229\144\142\233\135\141\232\175\149\239\188\140\229\139\191\232\191\158\231\187\173\231\130\185\229\135\187\230\136\150\230\184\133\231\188\147\229\173\152\239\188\155\230\140\129\231\187\173\232\182\133\230\151\182\229\143\175\233\135\141\229\144\175\231\166\187\231\186\191\231\191\187\232\175\145\230\156\141\229\138\161\239\188\140\229\183\178\229\174\137\232\163\133\231\154\132\230\168\161\229\158\139\230\151\160\233\156\128\233\135\141\230\150\176\228\184\139\232\189\189\227\128\130"
+        else
+            msg = "\230\156\170\232\191\158\230\142\165\229\136\176\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\230\136\150\232\191\158\230\142\165\229\183\178\228\184\173\230\150\173\227\128\130\232\175\183\232\191\144\232\161\140\227\128\140\229\144\175\229\138\168\231\166\187\231\186\191\231\191\187\232\175\145.cmd\227\128\141\239\188\155\229\183\178\229\174\137\232\163\133\231\154\132\230\168\161\229\158\139\230\151\160\233\156\128\233\135\141\230\150\176\228\184\139\232\189\189\227\128\130\232\139\165\229\144\175\229\138\168\229\164\177\232\180\165\239\188\140\232\175\183\230\159\165\231\156\139\231\166\187\231\186\191\230\156\141\229\138\161\230\151\165\229\191\151\227\128\130"
         end
-        return nil, "\230\156\170\232\191\158\230\142\165\229\136\176\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\230\136\150\232\191\158\230\142\165\229\183\178\228\184\173\230\150\173\227\128\130\232\175\183\232\191\144\232\161\140\227\128\140\229\144\175\229\138\168\231\166\187\231\186\191\231\191\187\232\175\145.cmd\227\128\141\239\188\155\229\183\178\229\174\137\232\163\133\231\154\132\230\168\161\229\158\139\230\151\160\233\156\128\233\135\141\230\150\176\228\184\139\232\189\189\227\128\130\232\139\165\229\144\175\229\138\168\229\164\177\232\180\165\239\188\140\232\175\183\230\159\165\231\156\139\231\166\187\231\186\191\230\156\141\229\138\161\230\151\165\229\191\151\227\128\130"
+        return output, lang_err and combine_errors(msg, lang_err) or msg
     end
     local value = decoded(response)
-    if response.status == 503 and value and value.code == "busy" then return nil, "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\231\185\129\229\191\153\239\188\140\228\184\138\228\184\128\230\137\185\229\176\154\230\156\170\231\187\147\230\157\159\227\128\130\232\175\183\231\168\141\231\173\137\229\144\142\233\135\141\232\175\149\239\188\140\229\139\191\232\191\158\231\187\173\231\130\185\229\135\187\230\136\150\230\184\133\231\188\147\229\173\152\227\128\130" end
-    if response.status == 503 and value and value.code == "inference_failed" then return nil, "\230\156\172\229\156\176\230\168\161\229\158\139\230\156\172\230\172\161\230\142\168\231\144\134\229\164\177\232\180\165\227\128\130\232\175\183\229\133\136\229\129\156\230\173\162\229\134\141\229\144\175\229\138\168\231\166\187\231\186\191\231\191\187\232\175\145\230\156\141\229\138\161\239\188\155\232\139\165\228\187\141\229\164\177\232\180\165\239\188\140\232\175\183\230\143\144\228\190\155 server-error.log\239\188\140\228\184\141\229\191\133\231\171\139\229\141\179\233\135\141\230\150\176\228\184\139\232\189\189\230\168\161\229\158\139\227\128\130" end
-    if response.status ~= 200 then return nil, "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\232\191\148\229\155\158\233\148\153\232\175\175\239\188\136HTTP " .. tostring(response.status) .. "\239\188\137\227\128\130" end
-    if not value or value.ok ~= true or type(value.items) ~= "table" or #value.items ~= #texts then return nil, "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\239\188\140\232\175\183\233\135\141\229\144\175\231\166\187\231\186\191\230\156\141\229\138\161\229\144\142\229\134\141\232\175\149\227\128\130" end
-    local output = {}
-    for i, item in ipairs(value.items) do
-        if type(item) ~= "table" or item.ok ~= true or type(item.text) ~= "string" or item.text == "" then return nil, "\230\156\172\229\156\176\230\168\161\229\158\139\232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\227\128\130" end
-        output[i] = item.text
+    if response.status == 503 and value and value.code == "busy" then
+        local msg = "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\231\185\129\229\191\153\239\188\140\228\184\138\228\184\128\230\137\185\229\176\154\230\156\170\231\187\147\230\157\159\227\128\130\232\175\183\231\168\141\231\173\137\229\144\142\233\135\141\232\175\149\239\188\140\229\139\191\232\191\158\231\187\173\231\130\185\229\135\187\230\136\150\230\184\133\231\188\147\229\173\152\227\128\130"
+        return output, lang_err and combine_errors(msg, lang_err) or msg
     end
-    return output
+    if response.status == 503 and value and value.code == "inference_failed" then
+        local msg = "\230\156\172\229\156\176\230\168\161\229\158\139\230\156\172\230\172\161\230\142\168\231\144\134\229\164\177\232\180\165\227\128\130\232\175\183\229\133\136\229\129\156\230\173\162\229\134\141\229\144\175\229\138\168\231\166\187\231\186\191\231\191\187\232\175\145\230\156\141\229\138\161\239\188\155\232\139\165\228\187\141\229\164\177\232\180\165\239\188\140\232\175\183\230\143\144\228\190\155 server-error.log\239\188\140\228\184\141\229\191\133\231\171\139\229\141\179\233\135\141\230\150\176\228\184\139\232\189\189\230\168\161\229\158\139\227\128\130"
+        return output, lang_err and combine_errors(msg, lang_err) or msg
+    end
+    if response.status ~= 200 then
+        local msg = "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\232\191\148\229\155\158\233\148\153\232\175\175\239\188\136HTTP " .. tostring(response.status) .. "\239\188\137\227\128\130"
+        return output, lang_err and combine_errors(msg, lang_err) or msg
+    end
+    if not value or value.ok ~= true or type(value.items) ~= "table" or #value.items ~= #supported then
+        local msg = "\230\156\172\229\156\176\231\191\187\232\175\145\230\156\141\229\138\161\232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\239\188\140\232\175\183\233\135\141\229\144\175\231\166\187\231\186\191\230\156\141\229\138\161\229\144\142\229\134\141\232\175\149\227\128\130"
+        return output, lang_err and combine_errors(msg, lang_err) or msg
+    end
+    for index, item in ipairs(value.items) do
+        if type(item) ~= "table" or item.ok ~= true or type(item.text) ~= "string" or item.text == "" then
+            local msg = "\230\156\172\229\156\176\230\168\161\229\158\139\232\191\148\229\155\158\230\160\188\229\188\143\229\188\130\229\184\184\227\128\130"
+            return output, lang_err and combine_errors(msg, lang_err) or msg
+        end
+        output[positions[index]] = item.text
+    end
+    return output, lang_err
 end
 
 return engines

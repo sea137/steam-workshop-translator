@@ -1,41 +1,112 @@
 import { queueRequest } from './requestQueue';
 import { keepReadingPosition, readingDistance } from './readingPosition';
 import { formatLogEntry, pageLocation, runtimeLog, RuntimeLog, sanitizeLogDetail } from './runtimeLog';
+import { classMapListOf, collectSteamClasses } from './steamClasses';
 // Millennium may decode a backend JSON string before passing it to WebKit.
 export type Translate = (text: string) => Promise<unknown>;
 export type TranslateBatch = (texts: string[], provider?: string) => Promise<unknown>;
-export const VERSION = '0.4.0';
-type Tools = { importDictionary: (payload: string) => Promise<unknown>; prepareOffline?: () => Promise<unknown>; log?: RuntimeLog };
+export const VERSION = '0.4.2';
+type Tools = { importDictionary: (payload: string) => Promise<unknown>; prepareOffline?: () => Promise<unknown>; log?: RuntimeLog; classMapList?: unknown; openReader?: () => void };
 export type TranslatorHandle = (() => void) & { repair?: () => boolean; show?: () => void };
+
+/** Module-scoped Steam class hashes (fallback + current classMapList) for one semantic group. */
+function steamGroup(doc: Document, classes: unknown, group: string): Record<string, string> {
+  return collectSteamClasses(classes ?? classMapListOf(doc), group);
+}
+const esc = (value: string) => value.replace(/[^A-Za-z0-9_-]/g, '\\$&');
+/**
+ * Selector list for the semantic keys of a group. Each key contributes its
+ * stable semantic name (used by classic Steam pages and tests) and its hashed
+ * CSS-module name for the current client build, e.g. `.PartnerEvent,.mODD0iSWLEQ-`.
+ */
+const groupSelector = (doc: Document, classes: unknown, group: string, keys: string[]) => {
+  const map = steamGroup(doc, classes, group);
+  const out: string[] = [];
+  for (const key of keys) {
+    if (/^[A-Za-z_][\w-]*$/.test(key)) out.push(`.${key}`);
+    if (map[key]) out.push(`.${esc(map[key])}`);
+  }
+  return [...new Set(out)].join(',');
+};
+const bodySelector = (doc: Document, classes: unknown) => {
+  const map = steamGroup(doc, classes, 'events');
+  const feed = steamGroup(doc, classes, 'feed');
+  // library event page (module events) + 新情报速递 details (module feed) + classic names
+  return ['.EventDetailsBody', '.eventdetails_body', ...new Set([map.EventDetailsBody, feed.EventDetailsBody].filter(Boolean).map(h => `.${esc(h)}`))].join(',');
+};
 const SOURCES: Record<string, string> = { offline: '本地模型', auto: '自动切换', google: 'Google', mymemory: 'MyMemory', dictionary: '本地词库' };
 const OWN = '[data-swt-owned]';
 const PREFS = 'swt.preferences.v1';
 const ARTICLE = '.EventDetailsBody,.eventdetails_body,.announcement_body,.changeLogBody,.workshopAnnouncement';
+// Containers whose text is made of paragraphs that should be translated (and
+// can fail/retry) independently instead of as one monolithic block.
+const paragraphedSelector = (doc: Document, classes: unknown) => {
+  const events = steamGroup(doc, classes, 'events');
+  const feed = steamGroup(doc, classes, 'feed');
+  const hashes = [...new Set([events.EventDetailsBody, feed.EventDetailsBody].filter(Boolean).map(h => `.${esc(h)}`))];
+  return [ARTICLE, ...hashes, '.workshopItemDescription', '.workshopItemPreviewDescription',
+    '.workshopItemShortDescription', '.workshopItemCollectionDescription'].join(',');
+};
 const SEGMENT = '[data-swt-segment]';
+// 新情报速递 feed rows: the summary snippet and the card title are the only
+// user-content text on a card (type badge, game name and time are left alone).
+const FEED_TEXT_KEYS = ['EventSummaryText', 'PartnerEventRowCapsule_TextTitle'];
+const feedTextSelector = (doc: Document, classes: unknown) => groupSelector(doc, classes, 'feed', FEED_TEXT_KEYS);
+
+function hiddenStyle(style: CSSStyleDeclaration | undefined | null): boolean {
+  return style?.display === 'none' || style?.visibility === 'hidden';
+}
 
 function visible(element: Element): boolean {
   for (let current: Element | null = element; current; current = current.parentElement) {
-    const style = element.ownerDocument.defaultView?.getComputedStyle(current);
-    if (current.hasAttribute('hidden') || current.getAttribute('aria-hidden') === 'true' || style?.display === 'none' || style?.visibility === 'hidden') return false;
+    if (current.hasAttribute('hidden') || current.getAttribute('aria-hidden') === 'true'
+      || hiddenStyle(element.ownerDocument.defaultView?.getComputedStyle(current))) return false;
   }
   return true;
 }
 
-function libraryArticle(doc: Document): Element | undefined {
+function libraryArticle(doc: Document, classes?: unknown): Element | undefined {
   if (new URL(doc.URL).hostname !== 'steamloopback.host') return undefined;
   const height = doc.defaultView!.innerHeight;
-  return [...doc.querySelectorAll('.EventDetailsBody')].filter(visible).map(body => body.closest('.PartnerEvent') || body)
-    .sort((a, b) => {
-      const score = (el: Element) => {
-        const r = el.getBoundingClientRect();
-        return Math.max(0, Math.min(r.bottom, height) - Math.max(r.top, 0));
-      };
-      return score(b) - score(a);
-    })[0];
+  // Library event pages (module events) and 新情报速递 detail cards (module feed)
+  // both use EventDetailsBody, with different hashes. Treat visible detail bodies
+  // as one pool and pick the card with the largest visible overlap; preloaded
+  // previous/next articles stay untouched.
+  const bodies = doc.querySelectorAll(bodySelector(doc, classes));
+  const cards: Element[] = [];
+  const cardSelector = [groupSelector(doc, classes, 'events', ['PartnerEvent']),
+    groupSelector(doc, classes, 'feed', ['PartnerEvent'])].join(',');
+  for (const body of bodies) {
+    if (!visible(body)) continue;
+    const card = body.closest(cardSelector) || body;
+    if (!cards.includes(card)) cards.push(card);
+  }
+  return cards.sort((a, b) => {
+    const score = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return Math.max(0, Math.min(r.bottom, height) - Math.max(r.top, 0));
+    };
+    return score(b) - score(a);
+  })[0];
+}
+
+/** Visible 新情报速递 feed cards (summary snippets and titles) on the library page. */
+function feedCards(doc: Document, classes?: unknown): Element[] {
+  if (new URL(doc.URL).hostname !== 'steamloopback.host') return [];
+  const selector = feedTextSelector(doc, classes);
+  if (!selector) return [];
+  const found: Element[] = [];
+  for (const el of doc.querySelectorAll(selector)) {
+    if (el.closest(OWN) || !visible(el)) continue;
+    const text = (el.textContent || '').trim();
+    if (!text || text.length > 1200) continue;
+    found.push(el);
+  }
+  return found;
 }
 
 /** Move the original nodes, preserving link handlers and Steam's markup. */
-function prepareParagraphs(doc: Document, wrappers: Set<Element>) {
+function prepareParagraphs(doc: Document, wrappers: Set<Element>, classes?: unknown) {
   const blocks = /^(P|DIV|H[1-6]|LI|UL|OL|BLOCKQUOTE|SECTION|ARTICLE|TABLE|THEAD|TBODY|TR|TD|TH|FIGURE|FIGCAPTION|HR|PRE)$/;
   const visit = (parent: Element) => {
     let group: Node[] = [];
@@ -55,11 +126,21 @@ function prepareParagraphs(doc: Document, wrappers: Set<Element>) {
     }
     flush();
   };
-  doc.querySelectorAll(ARTICLE).forEach(root => {
-    const active = libraryArticle(doc);
-    if (active && !active.contains(root) && active !== root) return;
-    if (!root.parentElement?.closest(ARTICLE)) visit(root);
+  const selector = paragraphedSelector(doc, classes);
+  const activeRoots: Element[] = [];
+  doc.querySelectorAll(selector).forEach(root => {
+    if (!root.parentElement?.closest(selector)) activeRoots.push(root);
   });
+  if (!activeRoots.length) return;
+  const active = libraryArticle(doc, classes);
+  // An element can carry two hashed classes from different modules (Event body
+  // hashes from both event modules); querySelectorAll yields it once, but make
+  // sure nested roots under another selected root are skipped in the visit loop.
+  for (const root of activeRoots) {
+    if (active && !active.contains(root) && active !== root) continue;
+    if (activeRoots.some(other => other !== root && other.contains(root))) continue;
+    visit(root);
+  }
 }
 
 function unwrapParagraphs(wrappers: Set<Element>) {
@@ -143,15 +224,57 @@ export function isSupportedSteamURL(url: string): boolean {
   } catch { return false; }
 }
 
-export function isSupportedSteamDocument(doc: Document): boolean {
+/**
+ * Resolve a steam:// URL (new Steam library links use `steam://openurl/<url>`)
+ * and return the underlying https URL when it is a supported Steam page.
+ */
+export function resolveSteamURL(raw: string): string | undefined {
+  let value = (raw || '').trim();
+  const wrapper = /^steam:\/\/openurl(?:_external)?\/(.+)$/i.exec(value);
+  if (wrapper) {
+    value = wrapper[1];
+    try { value = decodeURIComponent(value); } catch { /* keep raw target */ }
+  }
+  try {
+    const url = new URL(value).href;
+    return isSupportedSteamURL(url) ? url : undefined;
+  } catch { return undefined; }
+}
+
+export function isSupportedSteamDocument(doc: Document, classes?: unknown): boolean {
   if (isSupportedSteamURL(doc.URL)) return true;
   try {
     const u = new URL(doc.URL);
-    return u.protocol === 'https:' && u.hostname === 'steamloopback.host' && !!libraryArticle(doc);
+    return u.protocol === 'https:' && u.hostname === 'steamloopback.host'
+      && (!!libraryArticle(doc, classes) || feedCards(doc, classes).length > 0);
   } catch { return false; }
 }
 
 // Iterate Unicode code points so a surrogate pair never splits across requests.
+/**
+ * Filter out snippets that need no machine translation: pure numbers/symbols and
+ * text that is already predominantly Chinese. Chinese posts often embed short
+ * Latin fragments such as a mod name ("Rimworld最伟大的mod") or an abbreviation;
+ * those are still Chinese and must be skipped. Latin/other-script text whose
+ * Chinese characters are only a minority (or absent) is translated as usual.
+ * Japanese text with kana is always kept.
+ */
+export function isTranslatableText(text: string): boolean {
+  const source = text.trim();
+  if (!/[a-zA-Z\u0370-\u03ff\u0400-\u052f\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\uac00-\ud7af]{2}/.test(source)) return false;
+  const kana = (source.match(/[\u3040-\u30ff]/g) || []).length;
+  if (kana >= 2) return true;
+  const han = (source.match(/[\u4e00-\u9fff]/g) || []).length;
+  const latinWords: string[] = source.match(/[A-Za-z]{2,}/g) ?? [];
+  const latin = latinWords.reduce((n, w) => n + w.length, 0);
+  // Chinese-dominant text: measuring in words (not letters) keeps posts like
+  // "Rimworld最伟大的mod" or "这个mod的UI很棒" Chinese even when they embed names
+  // and abbreviations, while an English sentence that merely quotes a Chinese
+  // word still has far more Latin words than Han characters.
+  if (han >= 2 && (han >= latinWords.length || han >= latin * 0.8)) return false;
+  return true;
+}
+
 export function splitText(text: string, limit = 1100): string[] {
   const chars = Array.from(text);
   const parts: string[] = [];
@@ -173,9 +296,12 @@ export function originalText(element: Element): string {
   // News cards contain both desktop and mobile summaries. Drop hidden copies.
   const live = [...element.querySelectorAll('*')], copies = [...clone.querySelectorAll('*')];
   live.forEach((node, i) => {
+    if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') { copies[i].remove(); return; }
+    // Icon wrappers and inline SVGs have no text to contribute; reading their
+    // computed style only to discard nothing was the hottest part of large cards.
+    if (!(node.textContent || '').trim()) return;
     const style = element.ownerDocument.defaultView?.getComputedStyle(node);
-    if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style?.display === 'none' || style?.visibility === 'hidden')
-      copies[i].remove();
+    if (hiddenStyle(style)) copies[i].remove();
   });
   clone.querySelectorAll(`${OWN},script,style,textarea,pre,code,button,input,select`).forEach(e => e.remove());
   clone.querySelectorAll('br').forEach(e => e.replaceWith('\n'));
@@ -183,34 +309,57 @@ export function originalText(element: Element): string {
   return (clone.textContent || '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*\n/g, '\n\n').trim();
 }
 
-export function collectTargets(doc: Document, comments = false): Element[] {
-  const active = libraryArticle(doc);
+export function collectTargets(doc: Document, comments = false, classes?: unknown): Element[] {
+  const active = libraryArticle(doc, classes);
+  const events = steamGroup(doc, classes, 'events');
+  const feed = steamGroup(doc, classes, 'feed');
+  const hashSelector = (map: Record<string, string>, keys: string[]) =>
+    keys.map(k => map[k]).filter(Boolean).map(h => `.${esc(h)}`);
   const selectors = [
     '.workshopItemTitle', '.workshopItemDescription', '.workshopItemPreviewDescription',
     '.workshopItemShortDescription', '.workshopItemCollectionTitle', '.workshopItemCollectionDescription',
     '.eventListingTitle', '.eventListingSummary',
     '.EventDetailsBody', '.eventdetails_body', '.announcement_body', '.announcement_title',
     '.workshopAnnouncement', '.changeLogBody', '.changeLogTitle', '.changeLogRow',
+    // Hashed library classes of the current client build.
+    ...hashSelector(events, ['EventDetailsBody', 'PartnerEventUpdate', 'EventHeadline',
+      'EventDetailsSubTitle', 'EventDescriptionRichField', 'PartnerEventLargeImage_Title',
+      'PartnerEventLargeImage_Summary', 'PartnerEventMediumImage_Title', 'PartnerEventMediumImage_Summary']),
+    ...hashSelector(feed, ['EventDetailsBody']),
+    ...hashSelector(feed, FEED_TEXT_KEYS),
   ];
   if (!isWorkshopURL(doc.URL) && isSupportedSteamURL(doc.URL))
     selectors.push('.apphub_CardContentTitle', '.apphub_CardTextContent', '.apphub_CardContentNews');
   if (comments) selectors.push('.commentthread_comment_text');
-  const candidates = new Set<Element>(doc.querySelectorAll(selectors.join(',')));
-  doc.querySelectorAll(ARTICLE).forEach(root => {
+  const candidates = new Set<Element>(doc.querySelectorAll([...new Set(selectors)].join(',')));
+  const paragraphed = paragraphedSelector(doc, classes);
+  doc.querySelectorAll(paragraphed).forEach(root => {
     const segments = root.querySelectorAll(SEGMENT);
     if (segments.length) { candidates.delete(root); segments.forEach(e => candidates.add(e)); }
   });
+  // 新情报速递 feed rows: only the summary snippet and the card title.
+  feedCards(doc, classes).forEach(e => candidates.add(e));
   // The library's own document title is simply Steam; its article title is in
   // this stable container, alongside short date/category labels.
-  doc.querySelectorAll('.LibraryEventTitleContainer').forEach(container => {
-    const title = [...container.querySelectorAll('h1,h2,h3,div')]
-      .filter(e => !e.closest(OWN) && [...e.children].every(c => c.matches(OWN)))
-      .sort((a, b) => originalText(b).length - originalText(a).length)[0];
-    if (title) candidates.add(title);
+  const titleSelector = groupSelector(doc, classes, 'events', ['EventDetailTitle']);
+  const titleContainers = ['.LibraryEventTitleContainer', ...hashSelector(events, ['LibraryEventTitleContainer'])].join(',');
+  doc.querySelectorAll(titleContainers).forEach(container => {
+    let best: Element | undefined, bestLength = -1;
+    for (const e of container.querySelectorAll('h1,h2,h3,div')) {
+      if (e.closest(OWN)) continue;
+      // 新情报速递 wraps the headline in EventDetailTitleContainer; its other
+      // children are the type/date row and decorative media, which stay untranslated.
+      const inner = e.querySelector(titleSelector);
+      if (inner && !inner.closest(OWN)) { candidates.add(inner); continue; }
+      if (![...e.children].every(c => c.matches(OWN))) continue;
+      const length = originalText(e).length;
+      if (length > bestLength) { best = e; bestLength = length; }
+    }
+    if (best) candidates.add(best);
   });
   // Steam's newer React workshop uses hashed classes; item URLs provide a stable seam.
   doc.querySelectorAll<HTMLAnchorElement>('a[href*="/sharedfiles/filedetails/"]').forEach(a => {
-    if (a.closest(OWN) || a.querySelector('img,button') || !originalText(a)) return;
+    if (a.closest(OWN) || a.querySelector('img,button') || !(a.textContent || '').trim()) return;
     const u = new URL(a.href, doc.URL);
     if (u.hostname !== 'steamcommunity.com' || !/^\/sharedfiles\/filedetails\/$/.test(u.pathname)) return;
     if (u.searchParams.has('id') && a.textContent!.trim().length < 350) candidates.add(a);
@@ -218,11 +367,12 @@ export function collectTargets(doc: Document, comments = false): Element[] {
   // Semantic card hook observed in the current Steam workshop; inner class
   // names are hashed. The live visibility filter excludes duplicate summaries.
   doc.querySelectorAll('.OtherEvents_EventCtn').forEach(e => candidates.add(e));
-  doc.querySelectorAll<HTMLAnchorElement>('a[href*="/announcements/detail/"],a[href*="/news/app/"]').forEach(a => {
-    if (a.closest(OWN) || !originalText(a)) return;
+  // News/announcement links; the Steam library opens them through
+  // `steam://openurl/https://...`, which must be unwrapped before validation.
+  doc.querySelectorAll<HTMLAnchorElement>('a[href*="/announcements/detail/"],a[href*="/news/app/"],a[href*="steam://openurl"]').forEach(a => {
+    if (a.closest(OWN) || !(a.textContent || '').trim()) return;
     try {
-      const link = new URL(a.href, doc.URL);
-      if (isSupportedSteamURL(link.href) && a.textContent!.trim().length < 15000) candidates.add(a);
+      if (resolveSteamURL(a.getAttribute('href') || '') && a.textContent!.trim().length < 15000) candidates.add(a);
     } catch { /* malformed link */ }
   });
   if (doc.querySelector('.EventDetailsBody,.announcement_body')) {
@@ -242,13 +392,21 @@ export function collectTargets(doc: Document, comments = false): Element[] {
     });
   }
   // Avoid translating both an anchor and its title container.
-  return [...candidates].filter(e => {
+  const chosen = [...candidates].filter(e => {
     if (e.closest(OWN)) return false;
     if (active && e !== active && !active.contains(e)) return false;
     if (!visible(e)) return false;
     for (let parent = e.parentElement; parent; parent = parent.parentElement)
       if (candidates.has(parent)) return false;
     return true;
+  });
+  // Skip already-Chinese snippets, standalone numbers and tiny punctuation cards
+  // (e.g. "1234 字" workshop link text) before batches are formed.
+  // A link that lives inside another selected text block (a news card paragraph
+  // or a feed summary) is redundant: its containing block is translated whole.
+  return chosen.filter(e => {
+    if (chosen.some(other => other !== e && other.contains(e))) return false;
+    return isTranslatableText(originalText(e));
   });
 }
 
@@ -353,23 +511,29 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
       if (panel.parentNode) panel.remove();
       return;
     }
-    liveBody.hidden = !!prefs.folded;
+    if (liveBody.hidden !== !!prefs.folded) liveBody.hidden = !!prefs.folded;
     panel.classList.toggle('swt-folded', !!prefs.folded);
     if (dragged) {
       placeAt(parseFloat(panel.style.left) || 8, parseFloat(panel.style.top) || 8);
       return;
     }
-    for (const name of ['left', 'top', 'right', 'bottom']) panel.style.removeProperty(name);
-    panel.style.setProperty('right', `${PANEL_MARGIN - 4}px`, 'important');
-    panel.style.setProperty('bottom', '24px', 'important');
+    // Touch the style only when a value actually changes: scroll events call place()
+    // often and redundant inline writes force a style recalculation each time.
+    const pin = (name: string, value: string) => {
+      if (panel.style.getPropertyValue(name) !== value || panel.style.getPropertyPriority(name) !== 'important')
+        panel.style.setProperty(name, value, 'important');
+    };
+    const reset = (name: string) => { if (panel.style.getPropertyValue(name)) panel.style.removeProperty(name); };
+    reset('left'); reset('top');
+    pin('right', `${PANEL_MARGIN - 4}px`); pin('bottom', '24px');
     const rect = panel.getBoundingClientRect() as Box;
-    const controls = new Set<Element>(doc.querySelectorAll(PAGING));
-    doc.querySelectorAll('button,a[role="button"]').forEach(el => {
-      const b = el.getBoundingClientRect();
-      if (!el.closest(OWN) && el.querySelector('svg') && !(el.textContent || '').trim() && b.width <= 120 && b.height <= 120)
-        controls.add(el);
-    });
-    const blockers = [...controls].filter(el => !el.closest(OWN)).map(el => el.getBoundingClientRect() as Box);
+    // Semantic paging selectors plus icon-only carousel arrows found by hit-testing the
+    // panel's own area. The old approach measured every button on the page (forcing a
+    // full layout read on each scroll); elementFromPoint only inspects what is under us.
+    const controls = new Set<Element>();
+    doc.querySelectorAll(PAGING).forEach(el => { if (!el.closest(OWN)) controls.add(el); });
+    iconControlsAt(rect).forEach(el => controls.add(el));
+    const blockers = [...controls].map(el => el.getBoundingClientRect() as Box);
     // If Steam renames those classes, hit-test the panel's lower edge instead: whatever clickable
     // control sits under it there is what the player cannot reach.
     if (!blockers.some(b => laidOut(b) && overlaps(rect, b))) {
@@ -379,7 +543,7 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
     const lift = panelLift(rect, blockers, win.innerHeight || 0);
     if (lift > 0) {
       const top = rect.top - lift;
-      if (top >= 8) panel.style.setProperty('bottom', `${PANEL_MARGIN + lift}px`, 'important');
+      if (top >= 8) pin('bottom', `${PANEL_MARGIN + lift}px`);
       else {
         // Lifting a tall panel can put its header outside the window. Try the
         // other corner instead, keeping both the panel and controls reachable.
@@ -392,13 +556,36 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
         const candidate = candidates.find(p => blockers.every(b => !laidOut(b) || !overlaps(
           { left: p.x, right: p.x + width, top: p.y, bottom: p.y + height }, b)));
         if (candidate) {
-          panel.style.setProperty('left', `${candidate.x}px`, 'important');
-          panel.style.setProperty('top', `${candidate.y}px`, 'important');
-          panel.style.setProperty('right', 'auto', 'important');
-          panel.style.setProperty('bottom', 'auto', 'important');
+          pin('left', `${candidate.x}px`);
+          pin('top', `${candidate.y}px`);
+          pin('right', 'auto');
+          pin('bottom', 'auto');
         }
       }
     }
+  };
+  // Small icon-only buttons (Steam's React carousel arrows use hashed classes) that
+  // intersect the panel rectangle. Returns at most one element per probed point.
+  const iconControlsAt = (rect: Box): Element[] => {
+    if (typeof doc.elementsFromPoint !== 'function') return [];
+    const found = new Set<Element>();
+    const previous = panel.style.pointerEvents;
+    panel.style.pointerEvents = 'none';
+    try {
+      const xs = [rect.left + 6, (rect.left + rect.right) / 2, rect.right - 6];
+      const ys = [rect.top + 6, (rect.top + rect.bottom) / 2, rect.bottom - 6];
+      for (const y of ys) for (const x of xs) {
+        for (const el of doc.elementsFromPoint(x, y)) {
+          if (el.closest(OWN)) continue;
+          const control = el.closest('button,a[role="button"]');
+          if (!control || control.closest(OWN) || found.has(control)) continue;
+          const b = control.getBoundingClientRect();
+          if (control.querySelector('svg') && !(control.textContent || '').trim() && b.width <= 120 && b.height <= 120)
+            found.add(control);
+        }
+      }
+    } catch { /* elementsFromPoint unavailable */ } finally { panel.style.pointerEvents = previous; }
+    return [...found];
   };
   const coveredControl = (rect: Box): Box | null => {
     if (typeof doc.elementFromPoint !== 'function') return null;
@@ -464,7 +651,12 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
   const sessionOrigins = new Map<string, { providers: string[]; dictionary: boolean }>();
   const partCache = new Map<string, { text: string; provider: string; kind: string }>();
   const clearFailures = () => { failures.forEach((node, el) => removeTranslation(el, node)); failures.clear(); };
-  const preserveReading = (write: () => void) => keepReadingPosition(doc, collectTargets(doc, prefs.comments), write);
+  const classes = tools?.classMapList ?? classMapListOf(doc);
+  const preserveReading = (write: () => void) => keepReadingPosition(doc, collectTargets(doc, prefs.comments, classes), write);
+  if (tools?.openReader) {
+    const readerButton = button('公告阅读器', () => tools.openReader!());
+    readerButton.title = '独立面板读取 Steam 官方公告：官方有简中直接显示，否则按段翻译（不依赖 Steam 弹窗类名）';
+  }
   const go = button('翻译本页', () => { void run(); }, true);
   const restore = button('还原', () => {
     cancelRun(); prefs.auto = false; auto.checked = false; save();
@@ -648,14 +840,14 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
     try {
       for (const [el, r] of records) if (!el.isConnected) { removeTranslation(el, r.node); records.delete(el); }
       for (const [el, node] of failures) if (!el.isConnected) { node.remove(); failures.delete(el); }
-      prepareParagraphs(doc, paragraphs);
-      const readingCandidates = collectTargets(doc, prefs.comments);
+      prepareParagraphs(doc, paragraphs, classes);
+      const readingCandidates = collectTargets(doc, prefs.comments, classes);
       const withPosition = (write: () => void) => keepReadingPosition(doc, readingCandidates, write);
       const targets = readingCandidates.map(el => ({ el, source: originalText(el) })).filter(({ el, source }) => {
         if (only && el !== only || !retryFailed && failures.has(el)) return false;
         const previous = records.get(el);
         if (previous && (previous.source !== source || !previous.node.isConnected)) { removeTranslation(el, previous.node); records.delete(el); }
-        return !records.has(el) && /[a-zA-Z\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]{2}/.test(source) &&
+        return !records.has(el) && isTranslatableText(source) &&
           !el.closest('[hidden],[aria-hidden="true"]');
       });
       // Nearby visible content is rendered first; the rest follows in DOM order.
@@ -749,6 +941,8 @@ export function mountTranslator(doc: Document, translate: Translate, clearCache:
           jobs.splice(index, rest.length, ...rest);
         }
         const group: string[] = []; let encoded = 0;
+        // Keep offline batches small (2 paragraphs ≈1s on Argos CPU): this paints
+        // the visible viewport fast and re-sorts pending batches when the user scrolls.
         const groupLimit = !translateBatch || prefs.provider === 'mymemory' ? 1 : prefs.provider === 'offline' ? 2 : 8;
         while (index < jobs.length && group.length < groupLimit) {
           const cost = encodeURIComponent(jobs[index]).length + 90;

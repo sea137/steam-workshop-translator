@@ -1,12 +1,15 @@
 {
   "private": true,
   "name": "steam-workshop-translator",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "scripts": {
-    "build": "starlight pack --release",
+    "build": "node scripts/build-page-bundle.cjs && starlight pack --release",
+    "build:bridge": "node scripts/build-page-bundle.cjs",
     "prepare": "starlight lsp",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "bun test"
+    "test:bridge": "node scripts/build-page-bundle.cjs && node --test --test-force-exit tests/pageBridge.test.cjs",
+    "test": "bun test",
+    "test:node": "node scripts/run-node-tests.cjs"
   },
   "devDependencies": {
     "@steambrew/starlight": "1.1.6",

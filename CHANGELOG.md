@@ -1,5 +1,22 @@
 # 更新记录
 
+## 0.4.2 · 2026-12-28
+
+- 新增「公告阅读器」侧边栏（位于页面右侧，独立 Shadow DOM，不受主题插件和 Steam 哈希类名影响）：在游戏库「新情报速递」、更新公告弹窗或商店游戏新闻页，点击翻译面板上的「公告阅读器」即可打开。
+- 阅读器通过 Steam 官方公告接口（`store.steampowered.com/events/ajaxgetpartnereventspageable`）按当前游戏的 AppID 读取公告列表与正文，优先请求 `l=schinese`：Steam 官方提供简体中文时直接显示官方中文并标注，不调用机器翻译；只有英文时显示原文，点击「翻译本页」复用现有翻译源逐段给出中英对照，支持「还原」、按 `Esc` 关闭、切换翻译源和手动输入 AppID。
+- 新增安全的 Steam BBCode 解析与渲染器：段落、标题、粗体/斜体/下划线、列表、引用、表格、展开块、代码块、图片和 YouTube 预览链接；全部通过 DOM API 构造，链接仅允许 http/https、图片仅允许 https，杜绝 `javascript:` 等不安全协议。
+- 新增 23 个用例覆盖公告接口请求与解析、官方中文判断、BBCode 渲染与 XSS 过滤、阅读器列表/正文/翻译/关闭重开/手动输入 AppID 等行为；修复阅读器关闭后无法再次打开的问题。
+- 版本号升级到 0.4.2（`package.json`、`millennium.toml`、`webview/translator.ts`、后端日志与 User-Agent、安装/体检脚本、文档与测试断言）。
+
+## 0.4.1 · 2026-12-27
+
+- 修复 Steam 客户端内通过内置浏览器打开网页版工坊（`steamcommunity.com`）或商店游戏新闻（`store.steampowered.com`）时不显示翻译面板的问题。
+- 原 `[webkit]` 方式依赖 Millennium 从 `millennium.ftp` 加载 SDK 到隔离世界，跨页跳转后受页面 CSP 限制会加载失败；0.4.1 移除 `[webkit]`，改为由插件前端通过 CDP 向网页**主世界**注入翻译桥（并注册 `Page.addScriptToEvaluateOnNewDocument` 覆盖后续导航）。
+- 网页版工坊/新闻支持免刷新挂载：插件每 2.5 秒检查一次页面 target，发现未注入或会话重连后自动注入，并每 5 秒做存活自检；`checkout.steampowered.com`、外部域名和 iframe 均不注入。
+- 面板桥接通过 Millennium 原生 FFI binding 直接调用后端 Lua，兼容 Millennium 后写入的回包对象（转发未知请求编号），日志照常写入 `haijing-tools.log`（新增 `bridge.attach`、`bridge.page_start` 事件）。
+- 适配新版 Steam 客户端库页：新增「新情报速递」列表卡片（英文摘要与标题，跳过类型标签、时间、游戏名和界面文字）以及点击后的更新公告弹窗（逐段翻译标题与正文，仅翻译当前可见卡，预加载的上一则/下一则不翻，赞/分享等按钮不翻）。
+- 新版库页面的样式类名是 CSS Modules 哈希且随版本变化：插件读取 `MILLENNIUM_API.classMapList` 并按模块区分同名键（如 `EventDetailsBody` 在事件详情、速递弹窗、更新对话框中的不同哈希），不可用时退回内置哈希；`steam://openurl/…` 包裹的新闻/公告链接现在会被识别，旧版字面类名页面仍兼容。
+
 ## 0.4.0 · 2026-12-27
 
 - 修复使用主题插件时翻译窗口不出现的问题：面板改用 Shadow DOM 独立样式，并以内联 `!important` 保证可见；页面更新或主题移除面板后自动重挂。

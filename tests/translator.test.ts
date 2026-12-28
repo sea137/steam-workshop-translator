@@ -508,6 +508,14 @@ test('automatic mode picks up newly loaded items and comments stay opt-in', asyn
 });
 
 // The panel is anchored in the corner where Steam draws its paging links (#issue: 会拦住翻页按钮).
+test('originalText skips hidden nodes without measuring icon-only wrappers', () => {
+  const w = page('<div class="workshopItemDescription">Visible <span><svg><path d="M0 0"/></svg></span>text<span hidden>Hidden</span></div>');
+  const body = w.document.querySelector('.workshopItemDescription') as Element;
+  expect(originalText(body)).toContain('Visible');
+  expect(originalText(body)).toContain('text');
+  expect(originalText(body)).not.toContain('Hidden');
+});
+
 test('the panel lifts only as far as needed to clear the paging controls', () => {
   const panel = { left: 900, right: 1192, top: 600, bottom: 900 };
   expect(panelLift(panel, [], 900)).toBe(0);
@@ -591,4 +599,183 @@ test('click jitter on a title does not pin the panel position', () => {
   w.dispatchEvent(new w.MouseEvent('mousemove', { clientX: 101, clientY: 101 }));
   w.dispatchEvent(new w.MouseEvent('mouseup'));
   expect(w.localStorage.getItem('swt.preferences.v1')).not.toContain('"panel"'); stop();
+});
+
+
+test('collectTargets skips Chinese comments with Latin words while keeping English, Russian and Japanese comments', () => {
+  const w = page(
+    '<div class="commentthread_comment_text">Rimworld最伟大的mod</div>' +
+    '<div class="commentthread_comment_text">太强了，感谢作者</div>' +
+    '<div class="commentthread_comment_text">Harmony compatibility question</div>' +
+    '<div class="commentthread_comment_text">Русский комментарий без проблем</div>' +
+    '<div class="commentthread_comment_text">日本語のコメントです</div>'
+  );
+  const found = collectTargets(w.document as any, true).map(originalText);
+  expect(found).toEqual(['Harmony compatibility question', 'Русский комментарий без проблем', '日本語のコメントです']);
+});
+
+test('mixed-language batch with partial failure keeps English translations visible and reports per-item errors', async () => {
+  const w = page(
+    '<div class="workshopItemDescription">' +
+    '<p class="para-a">Harmony patches games at runtime without recompiling.</p>' +
+    '<p class="para-b">Привет мир, это проверка перевода.</p>' +
+    '</div>'
+  );
+  w.localStorage.setItem('swt.preferences.v1', JSON.stringify({ provider: 'offline' }));
+  const batches: string[][] = [];
+  const stop = mountTranslator(w.document as any, good, async () => true, async texts => {
+    batches.push(texts);
+    const items = texts.map(text => text.startsWith('Harmony')
+      ? { ok: true, text: 'Harmony 在运行时修补游戏，无需重新编译。', provider: 'offline' }
+      : { ok: false, error: '本地模型目前仅支持英语到简体中文；非英文段落已跳过，可改用 Google 或「自动切换」。' });
+    return { ok: true, items };
+  });
+  click(w, '翻译本页');
+  await waitFor(() => w.document.querySelectorAll('.swt-translation').length === 1);
+  expect(batches.flat().some(t => t.includes('Harmony patches games at runtime'))).toBe(true);
+  const enTranslated = w.document.querySelector('.para-a .swt-translation');
+  expect(enTranslated?.textContent).toContain('Harmony 在运行时修补游戏');
+  const ruFailure = w.document.querySelector('.para-b .swt-failure');
+  expect(ruFailure?.textContent).toContain('英语');
+  stop();
+});
+
+// ---- Steam 新版客户端（CSS Modules 哈希类名） ----
+// Class hashes observed in Steam's 2026 library. Steam ships a classMapList at
+// runtime; the layout below mimics the hash-only DOM so the fallback table is
+// exercised exactly like the real "新情报速递" feed and article popup.
+const feedCardHtml = (title: string, summary: string, game = 'Wallpaper Engine') =>
+  '<div class="_3tZX7A6YJ4s- mWdALOLaxxc-"><div class="_3WDDgKauxfw-">重大更新</div>' +
+  `<div class="xIprSwMzyC0-">${summary}</div>` +
+  `<div class="uSTq2c5RP68- g94c1CBeTlQ-">${title}</div>` +
+  '<span class="Focusable"><span>2 周前</span></span>' +
+  `<span class="l-LiNZMxAiU-">${game}</span></div>`;
+const feedDetailHtml = (title: string, paragraphs: string[]) =>
+  '<div class="vO1QeI3w9Dk- zMH1K8bigkM-"><img class="V-UPj6R9FQU-">' +
+  '<div class="DCoTBaIhgjA-"><div class="bD0kY0dKy3k-"><div class="W178nE7W-R0-">' +
+  '<span class="KwOhtU9RR3w-">小型更新/补丁说明</span><span class="_9QcJ0ABITrA-">来自：Steam 新闻</span>' +
+  '<div class="qpxV4nQHXMc- qpxV4nQHXMc-">12 月 22 日</div></div>' +
+  `<a href="steam://openurl/https://store.steampowered.com/news/app/593110/view/1" role="button" class="_3wNjVve5vqc- Focusable">${title}</a></div></div>` +
+  '<div class="Dw62Gq5AJZE-"><div class="aFhUTUuEGZ4- _3aW3Mxt8m1Q-">' +
+  paragraphs.map(p => `<div class="JHqvAwJwrJY-" role="paragraph">${p}</div>`).join('') +
+  '</div><div class="m6H2njbbWSs-"></div></div>' +
+  '<div class="hZ-dKtI-DOE- Panel Focusable"><div class="gFqPN18pEI8-">' +
+  '<div class="yYL-OrX9PtQ-" role="button"><span>赞</span></div>' +
+  '<div class="yYL-OrX9PtQ-" role="button"><span>分享</span></div></div></div></div>';
+
+test('新版库「新情报速递」列表：只取英文摘要与标题，不翻类型、时间、游戏名和界面文字', () => {
+  const w = new Window({ url: 'https://steamloopback.host/index.html' });
+  w.document.body.innerHTML = '<div class="txLryFC2Jig-"><div class="eDGtQw63G7w- Panel Focusable">' +
+    '<div class="tnPNdVoAYFw-">新情报速递</div>' +
+    '<div class="l-LiNZMxAiU-">Steam Deck 支持</div>' +
+    feedCardHtml('Wallpaper Engine 2.9: Paths, Quick Effects, Day &amp; Night Playback',
+      'Wallpaper Engine 2.9 brings some substantial improvements, c…') +
+    feedCardHtml('Godot 4.8 – Putting all the pieces together!',
+      'Like any good jigsaw, the excitement of sharing Godot 4.8 is still fresh! But yes…', 'Godot Engine') +
+    feedCardHtml('圣诞快乐，来装饰你的圣诞小店吧~', '这次小更新给大家带来了圣诞装饰、自动存档。', '深空当铺') +
+    '</div></div>';
+  expect(isSupportedSteamDocument(w.document as any)).toBe(true);
+  const targets = collectTargets(w.document as any);
+  expect(targets).toHaveLength(4);
+  expect(targets.map(originalText)).toEqual([
+    'Wallpaper Engine 2.9 brings some substantial improvements, c…',
+    'Wallpaper Engine 2.9: Paths, Quick Effects, Day & Night Playback',
+    'Like any good jigsaw, the excitement of sharing Godot 4.8 is still fresh! But yes…',
+    'Godot 4.8 – Putting all the pieces together!',
+  ]);
+  expect(targets.some(e => originalText(e) === '重大更新' || originalText(e) === '2 周前'
+    || originalText(e) === 'Godot Engine' || originalText(e) === '新情报速递')).toBe(false);
+});
+
+test('新版库更新弹窗：哈希类名下只翻译当前可见卡的标题与每段正文，界面控件不动', async () => {
+  const w = new Window({ url: 'https://steamloopback.host/index.html' });
+  w.document.body.innerHTML = '<div class="CmGdbGDNSV4-"><div class="LwJMhK0HNVM- Panel Focusable">' +
+    '<div class="oN6p82rKRck-">' +
+    feedDetailHtml('Previous update', ['Previous paragraph.']) +
+    feedDetailHtml('Steam Client Update - December 22', ['<b>General</b><br>Improved offline mode for workshop items.',
+      'Fixed a crash when opening the news feed.']) +
+    feedDetailHtml('Next update', ['Next paragraph.']) +
+    '</div></div></div>';
+  const cards = w.document.querySelectorAll('.vO1QeI3w9Dk-');
+  // Only the middle card overlaps the viewport; previous/next are preloaded off-screen.
+  [2500, 100, -4000].forEach((top, i) => {
+    cards[i].getBoundingClientRect = () => ({ top, bottom: top + 900, left: 750, right: 1600, width: 850, height: 900 } as any);
+  });
+  expect(isSupportedSteamDocument(w.document as any)).toBe(true);
+  const preTargets = collectTargets(w.document as any).map(originalText);
+  expect(preTargets.some(t => t.includes('Previous') || t.includes('Next paragraph'))).toBe(false);
+  expect(preTargets.some(t => t.includes('Improved offline mode') && t.includes('Fixed a crash'))).toBe(true);
+  expect(preTargets).toContain('Steam Client Update - December 22');
+  const original = w.document.body.innerHTML;
+  w.localStorage.setItem('swt.preferences.v1', JSON.stringify({ provider: 'offline' }));
+  const stop = mountTranslator(w.document as any, good, async () => true,
+    async texts => ({ ok: true, items: texts.map(text => ({ ok: true, text: '中文 ' + text, provider: 'offline' })) }));
+  click(w as any, '翻译本页');
+  await waitFor(() => q(w, '[role=status]').textContent!.includes('已完成'));
+  const current = cards[1];
+  expect(current.querySelectorAll('.swt-translation')).toHaveLength(4);
+  // The hidden/preloaded cards are left untouched.
+  expect(cards[0].querySelectorAll('.swt-translation')).toHaveLength(0);
+  expect(cards[2].querySelectorAll('.swt-translation')).toHaveLength(0);
+  // Paragraphs translate segment-by-segment; links stay inside the original and
+  // control labels (like/share) are never translated.
+  const translated = [...current.querySelectorAll('.swt-translation')].map(e => e.textContent);
+  expect(translated).toContain('中文 Improved offline mode for workshop items.');
+  expect(translated).toContain('中文 Fixed a crash when opening the news feed.');
+  expect(translated).toContain('中文 Steam Client Update - December 22');
+  expect(translated.some(t => t!.includes('赞'))).toBe(false);
+  click(w as any, '还原'); stop();
+  expect(w.document.body.innerHTML).toBe(original);
+});
+
+test('新版库 feed 卡在页面里也能翻译摘要和标题，还原后 DOM 与原文一致', async () => {
+  const w = new Window({ url: 'https://steamloopback.host/index.html' });
+  w.document.body.innerHTML = '<div class="txLryFC2Jig-">' +
+    feedCardHtml('Godot 4.8 – Putting all the pieces together!',
+      'Like any good jigsaw, the excitement of sharing Godot 4.8 is still fresh!') + '</div>';
+  w.localStorage.setItem('swt.preferences.v1', JSON.stringify({ provider: 'offline' }));
+  const original = w.document.body.innerHTML;
+  const stop = mountTranslator(w.document as any, good, async () => true,
+    async texts => ({ ok: true, items: texts.map(text => ({ ok: true, text: '中文 ' + text, provider: 'offline' })) }));
+  click(w as any, '翻译本页');
+  await waitFor(() => w.document.body.querySelectorAll('.swt-translation').length === 2);
+  expect(w.document.body.querySelector('.xIprSwMzyC0- .swt-translation')!.textContent)
+    .toContain('中文 Like any good jigsaw');
+  click(w as any, '还原'); stop();
+  expect(w.document.body.innerHTML).toBe(original);
+});
+
+test('新版库旧式字面类名依然可用：哈希与语义类同时选择', () => {
+  const w = new Window({ url: 'https://steamloopback.host/index.html' });
+  w.document.body.innerHTML = '<div class="PartnerEvent"><div class="EventDetailsBody">Classic markup paragraph.</div></div>';
+  expect(collectTargets(w.document as any).map(originalText)).toEqual(['Classic markup paragraph.']);
+  // No conflicting .FrSAq2S4sgc- (the unrelated update dialog's EventDetailsBody) is picked.
+  w.document.body.innerHTML = '<div class="FrSAq2S4sgc-">Update dialog text should not be collected.</div>';
+  expect(isSupportedSteamDocument(w.document as any)).toBe(false);
+});
+
+test('classMapList 动态哈希优先于内置表，并按模块区分同名键', () => {
+  const list = [
+    { EventDetailsBody: 'NEWeventsBody-', LibraryEventTitleContainer: 'NEWtitleWrap-', EventDetailTitle: 'NEWtitle-', PartnerEvent: 'NEWcard-' },
+    { AppPartnerEventsContainer: 'NEWfeedWrap-', PartnerEvent: 'NEWfeedCard-', EventDetailsBody: 'NEWfeedBody-', EventSummaryText: 'NEWsummary-', PartnerEventRowCapsule_TextTitle: 'NEWrowTitle-' },
+  ];
+  const w = new Window({ url: 'https://steamloopback.host/index.html' });
+  w.document.body.innerHTML = '<div class="NEWfeedCard-"><div class="NEWfeedBody-">' +
+    '<div class="NEWsummary-">A brand new English summary from the live class map.</div></div></div>';
+  expect(isSupportedSteamDocument(w.document as any, list)).toBe(true);
+  expect(collectTargets(w.document as any, false, list).map(originalText)).toEqual(['A brand new English summary from the live class map.']);
+  // Old built-in hash no longer matches when a different classMapList is supplied.
+  expect(collectTargets(w.document as any, false, list)).toHaveLength(1);
+  w.document.body.innerHTML = '<div class="xIprSwMzyC0-">Old built-in summary.</div>';
+  expect(collectTargets(w.document as any, false, list)).toHaveLength(0);
+});
+
+test('steam://openurl 包裹的受支持链接会被识别，外链仍被拒绝', async () => {
+  const { resolveSteamURL } = await import('../webview/translator');
+  expect(resolveSteamURL('steam://openurl/https://store.steampowered.com/news/app/593110/view/760708993051002418?snr='))
+    .toBe('https://store.steampowered.com/news/app/593110/view/760708993051002418?snr=');
+  expect(resolveSteamURL('steam://openurl/https://steamcommunity.com/ogg/294100/announcements/detail/1'))
+    .toBe('https://steamcommunity.com/ogg/294100/announcements/detail/1');
+  expect(resolveSteamURL('steam://openurl/https://example.com/')).toBeUndefined();
+  expect(resolveSteamURL('steam://openurl_external/https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fexample.com')).toBeUndefined();
 });

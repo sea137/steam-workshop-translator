@@ -44,7 +44,7 @@ try {
         }
     }
     $stage = '复制并校验海京Tools插件'
-    if ($PSCmdlet.ShouldProcess($pluginTarget, '安装海京Tools 0.4.0')) {
+    if ($PSCmdlet.ShouldProcess($pluginTarget, '安装海京Tools 0.4.2')) {
         New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
         if (Test-Path -LiteralPath $pluginTarget) {
             Copy-Item -LiteralPath $pluginTarget -Destination ($pluginTarget + '.' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.bak')
@@ -57,9 +57,9 @@ try {
                 Copy-Item -LiteralPath (Join-Path (Join-Path $PSScriptRoot 'offline') $name) -Destination (Join-Path $offlineRoot $name) -Force
             }
         }
-    Write-HaijingSummary -Heading '[已安装文件 / 还需要启用] 海京Tools 0.4.0' -Lines @(
+    Write-HaijingSummary -Heading '[已安装文件 / 还需要启用] 海京Tools 0.4.2' -Lines @(
             '下一步只做这件事：启动 Steam → 左上角 Steam → Millennium → Plugins → 启用「海京Tools」。',
-        '然后打开工坊或更新公告，确认海京翻译工具面板显示 0.4.0，再翻译一段。',
+        '然后打开工坊或更新公告，确认海京翻译工具面板显示 0.4.2，再翻译一段。',
             '文件复制与哈希校验通过；Steam 是否加载框架、插件是否启用仍待实际确认。',
             '需要本地模型：首次运行「安装离线翻译.cmd」，含模型包仍需联网配置运行环境。',
             '没有面板或翻译失败：运行「体检.cmd」；需要反馈时运行「导出诊断报告.cmd」。',
